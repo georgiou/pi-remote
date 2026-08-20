@@ -26,15 +26,14 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 | Session-replacement rebind (`/resume` etc.) + `session_changed` | ✅ (tmux E2E) |
 | Auto-stop on quit | ✅ |
 | Single-page web UI (no CDN/build) | 🔶 JS syntax-checked + protocol curl-verified; **not yet opened in a real browser** |
-| Installable pi package (`pi install` path/git) | 🔶 manifest + `pi-package` keyword present; local-path install not yet run end-to-end |
+| Installable pi package (`pi install` path/git) | ✅ local path (tmux E2E: install → `/web` from installed package → 401/200/SSE → stop → remove; note: pi records local paths *relative* in settings.json — moving the repo breaks the ref). Git path pending a remote |
 | README / AGENTS / DESIGN / PLAN docs | ✅ |
 | Security review fixes (tailscale detector case fix, custom-entry image strip, no CORS, referrer policy, URL token strip, protocol-relative link reject, SSE backpressure, `maxConnections`, start-race guard, generic 500) | ✅ (smoke) |
 
 ### Next (finish v0.1.0)
 
 1. **Real-browser pass** — open the URL in a browser, drive a real turn (one prompt, cheap), fix rendering/UX nits. Expected: styling, auto-scroll edge cases, mobile width.
-2. **Local install test** — `pi install /home/georgiou/Projects/pi-remote` (user settings), confirm `/web` appears, `pi remove` to undo.
-3. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
+2. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
 
 ## Backlog (post-v0.1.0, rough priority order)
 

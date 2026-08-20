@@ -35,6 +35,8 @@ Local path (development):
 pi install /path/to/pi-remote
 ```
 
+Note: pi records local-path installs **relative** to `~/.pi/agent/` in `settings.json` — moving the repo breaks the reference (re-run `pi install` with the new path).
+
 Git:
 
 ```bash
