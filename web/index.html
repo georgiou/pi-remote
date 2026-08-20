@@ -94,7 +94,13 @@ const $ = (id) => document.getElementById(id);
 const transcript = $("transcript"), inputEl = $("input");
 const btnSend = $("btn-send"), btnQueue = $("btn-queue"), btnAbort = $("btn-abort"), btnStop = $("btn-stop");
 
-let token = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("pir-token") || "";
+const urlToken = new URLSearchParams(location.search).get("t") || "";
+let token = urlToken || sessionStorage.getItem("pir-token") || "";
+if (urlToken) {
+  // Keep the token in sessionStorage only — strip it from the URL bar/history.
+  setToken(urlToken);
+  try { history.replaceState(null, "", location.pathname + location.hash); } catch { /* non-http context */ }
+}
 let busy = false, stopped = false;
 let es = null, reconnectTimer = null;
 let streamEl = null, streamThinkEl = null, streamThinkBox = null, streamTextBuf = "", streamThinkBuf = "", streamDirty = false;
@@ -149,7 +155,7 @@ function pinBottom(force) {
 // ------------------------------------------------- markdown (safe, DOM-based)
 
 function inline(el, text) {
-  const re = /(`[^`]*`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\((?:https?:\/\/|ftp:\/\/|\/)[^)\s]+\))/g;
+  const re = /(`[^`]*`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\((?:https?:\/\/|ftp:\/\/|\/(?!\/))[^)\s]+\))/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
@@ -169,7 +175,7 @@ function inline(el, text) {
       el.appendChild(i);
     } else {
       const mm = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
-      if (mm && /^(https?:\/\/|ftp:\/\/|\/)/.test(mm[2])) {
+      if (mm && /^(https?:\/\/|ftp:\/\/|\/(?!\/))/.test(mm[2])) {
         const a = document.createElement("a");
         a.href = mm[2];
         a.target = "_blank";

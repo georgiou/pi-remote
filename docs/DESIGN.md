@@ -66,7 +66,7 @@ tmux → pi TUI process
 ### 3.2 `extensions/server.ts` (`RemoteServer`)
 
 - `start()`: binds `listen(port, bind)` with fallback `port..port+10` on `EADDRINUSE`; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
-- `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}`.
+- `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`).
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
 - `detectTailscaleIp()`: scans `os.networkInterfaces()` for CGNAT `100.64.0.0/10` (octets 100.64–127.x) — pure Node, no shell-outs.
@@ -119,7 +119,7 @@ Single file, no CDN, no framework.
 }
 ```
 
-`AgentMessage.content` image items are replaced by `{ "type": "image", "mediaType": "…", "placeholder": true }`.
+`AgentMessage.content` image items are replaced by `{ "type": "image", "mediaType": "…", "placeholder": true }`. The same stripping is applied to the content of `custom` entries.
 
 ### 5.2 SSE (`GET /api/stream`)
 
@@ -148,7 +148,7 @@ Client rule: on `hello` or `session_changed` → full re-render; deltas only mak
 
 | Route | Auth | Success | Errors |
 |---|---|---|---|
-| `GET /` | no | 200 HTML | — |
+| `GET /` | no | 200 HTML (`Referrer-Policy: no-referrer`) | — |
 | `GET /api/state` | yes | 200 snapshot | 401 |
 | `GET /api/stream` | yes | 200 SSE | 401, 429 (>5 clients) |
 | `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy), 503 (send failed, e.g. stale session during replacement) |
@@ -168,7 +168,7 @@ Non-matching: 404; wrong method: 405.
 6. **Tailscale detection in pure Node** (CGNAT scan) instead of shelling out to `ip`/`tailscale` — works on Linux/macOS identically, no dependency on the tailscale CLI.
 7. **`note()`-guarded UI calls.** The extension loads in print/json modes where `ctx.ui` may be absent; any throw there must not break the host session.
 8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
-9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful.
+9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful. CORS headers are deliberately absent on every route: the UI is same-origin, so a cross-origin page can't read the stream or send messages. (With a known token a direct request works the same way anyway — this shrinks surface, it is not the security gate.) The page is served with `Referrer-Policy: no-referrer` because the URL carries the token (`?t=`), and the web UI strips `?t=` from the URL bar via `history.replaceState` after moving it to `sessionStorage`.
 10. **Client-side markdown is DOM-built.** Tool output is untrusted (can contain attacker text); building nodes with `textContent`/`createElement` avoids XSS without a sanitizer dependency.
 
 ## 7. Known limitations (v0.1.0)

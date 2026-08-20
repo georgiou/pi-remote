@@ -53,10 +53,21 @@ export function detectTailscaleIp(): string | undefined {
   } catch {
     return undefined;
   }
+  return findTailscaleIp(ifaces);
+}
+
+/**
+ * First CGNAT 100.64.0.0/10 IPv4 address in an interfaces map, if any.
+ * Pure over the map so it is unit-testable (exported for that).
+ */
+export function findTailscaleIp(
+  ifaces: ReturnType<typeof networkInterfaces>,
+): string | undefined {
   for (const list of Object.values(ifaces)) {
     for (const n of list ?? []) {
-      const family = typeof n.family === "string" ? n.family : n.family === 4 ? "ipv4" : "";
-      if (family !== "ipv4") continue;
+      // Node <17 reports family as 4|6 (number); Node >=18 as "IPv4"|"IPv6" (capitalized).
+      const family = String(n.family).toLowerCase();
+      if (family !== "ipv4" && family !== "4") continue;
       const [a, b] = (n.address as string).split(".").map(Number);
       if (a === 100 && b >= 64 && b <= 127) return n.address as string;
     }
@@ -109,19 +120,25 @@ export function loadConfig(paths: { global?: string; project?: string }): Remote
   return { ...read(paths.global), ...read(paths.project) };
 }
 
+/**
+ * Replace image items in a content array with light placeholders (keeps the
+ * wire small). Non-array content passes through unchanged.
+ */
+export function stripImages(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+  return content.map((c: any) =>
+    c && c.type === "image"
+      ? { type: "image", mediaType: c.source?.mediaType ?? c.mediaType ?? null, placeholder: true }
+      : c,
+  );
+}
+
 /** Strip bulky payloads (e.g. base64 images) before sending over the wire. */
 export function sanitizeMessage(msg: unknown): unknown {
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return msg;
   const m = msg as Record<string, unknown>;
   if (!Array.isArray(m.content)) return m;
-  return {
-    ...m,
-    content: m.content.map((c: any) =>
-      c && c.type === "image"
-        ? { type: "image", mediaType: c.source?.mediaType ?? c.mediaType ?? null, placeholder: true }
-        : c,
-    ),
-  };
+  return { ...m, content: stripImages(m.content) };
 }
 
 /** Run fn, returning undefined on any error instead of throwing. */
@@ -155,6 +172,8 @@ export class RemoteServer {
   readonly info: ServerInfo;
   private httpServer?: Server;
   private clients = new Set<ServerResponse>();
+  /** Consecutive slow (backpressured) writes per SSE client, for stalled-client detection. */
+  private slowClients = new WeakMap<ServerResponse, number>();
   private bridge: Bridge;
   private running = false;
   private pingTimer?: ReturnType<typeof setInterval>;
@@ -188,14 +207,18 @@ export class RemoteServer {
     if (this.running) return this.info;
     const httpServer = createServer((req, res) => {
       this.handle(req, res).catch((err) => {
+        // Log internally; don't echo unexpected errors (paths, internals) to clients.
+        console.error(`[pi-remote] request handler error: ${err?.message ?? err}`);
         try {
           if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: String(err?.message ?? err) }));
+          res.end(JSON.stringify({ error: "internal error" }));
         } catch {
           /* ignore */
         }
       });
     });
+    // Bound total connections (FD exhaustion) if bound non-loopback.
+    httpServer.maxConnections = 100;
     let bound: number | undefined;
     for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
       const port = this.info.port + offset;
@@ -261,7 +284,15 @@ export class RemoteServer {
     const frame = `event: msg\ndata: ${JSON.stringify(event)}\n\n`;
     for (const res of this.clients) {
       try {
-        res.write(frame);
+        // Honor backpressure: a stalled client is dropped (it auto-reconnects
+        // and re-snapshots) instead of buffering unboundedly in process memory.
+        if (!res.write(frame)) {
+          const slow = (this.slowClients.get(res) ?? 0) + 1;
+          this.slowClients.set(res, slow);
+          if (slow >= 3) res.end();
+        } else {
+          this.slowClients.delete(res);
+        }
       } catch {
         /* ignore */
       }
@@ -294,7 +325,7 @@ export class RemoteServer {
             kind: "custom",
             id: entry.id,
             timestamp: entry.timestamp,
-            content: entry.content,
+            content: stripImages(entry.content),
           });
         }
       }
@@ -321,7 +352,12 @@ export class RemoteServer {
     const url = new URL(req.url ?? "/", "http://localhost");
 
     if (url.pathname === "/" && (req.method === "GET" || req.method === "HEAD")) {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        // The URL carries the token (?t= for SSE) — never send it as a Referer.
+        "referrer-policy": "no-referrer",
+      });
       res.end(req.method === "HEAD" ? "" : loadHtml());
       return;
     }
@@ -427,11 +463,12 @@ export class RemoteServer {
       this.json(res, 429, { error: "too many clients" });
       return;
     }
+    // No CORS headers: the UI is same-origin, so cross-origin pages cannot
+    // read the stream or send messages.
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache, no-transform",
       connection: "keep-alive",
-      "access-control-allow-origin": "*",
     });
     res.write("retry: 2000\n\n");
     try {
@@ -444,7 +481,7 @@ export class RemoteServer {
   }
 
   private json(res: ServerResponse, status: number, body: unknown): void {
-    res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": "*" });
+    res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   }
 

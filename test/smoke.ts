@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RemoteServer, detectTailscaleIp, loadConfig, readConfigFile, sanitizeMessage } from "../extensions/server.ts";
+import { RemoteServer, detectTailscaleIp, findTailscaleIp, loadConfig, readConfigFile, sanitizeMessage, stripImages } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
 
@@ -49,6 +49,18 @@ function makeBridge() {
       tokensBefore: 12345,
     },
     { type: "label", id: "e4", parentId: "e3", timestamp: "t", targetId: "e1", label: "x" },
+    {
+      type: "custom_message",
+      id: "e5",
+      parentId: "e4",
+      timestamp: "2026-08-20T10:06:00.000Z",
+      customType: "test",
+      content: [
+        { type: "text", text: "custom note" },
+        { type: "image", source: { mediaType: "image/png", data: "y".repeat(5000) } },
+      ],
+      display: true,
+    },
   ];
   const bridge: any = {
     pi: {
@@ -149,9 +161,27 @@ async function main() {
   assert.equal(s.content[1].placeholder, true);
   assert.equal(s.content[1].data, undefined);
 
-  // --- unit: tailscale detector returns undefined or a CGNAT ip
+  // --- unit: tailscale detector returns undefined or a full-CGNAT-range ip (100.64.0.0/10)
   const ts = detectTailscaleIp();
-  assert.equal(ts === undefined || /^100\.(6[4-9]|7\d|8\d|9[0-6])\./.test(ts), true);
+  assert.equal(ts === undefined || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ts), true);
+
+  // --- unit: findTailscaleIp over fixture maps (family is 4|6 on Node <17, "IPv4"|"IPv6" on >=18)
+  assert.equal(findTailscaleIp({ eth0: [{ family: "IPv4", address: "100.64.3.7" }] as any }), "100.64.3.7");
+  assert.equal(findTailscaleIp({ eth0: [{ family: 4, address: "100.127.255.1" }] as any }), "100.127.255.1");
+  assert.equal(findTailscaleIp({ eth0: [{ family: "IPv4", address: "192.168.1.5" }] as any }), undefined, "non-CGNAT ignored");
+  assert.equal(findTailscaleIp({ eth0: [{ family: "IPv4", address: "100.63.0.1" }] as any }), undefined, "below CGNAT range ignored");
+  assert.equal(
+    findTailscaleIp({ lo: [{ family: "IPv6", address: "fd7a::1" }] as any, eth0: [{ family: "IPv4", address: "100.80.0.2" }] as any }),
+    "100.80.0.2", "IPv6 skipped, CGNAT found",
+  );
+  assert.equal(findTailscaleIp({} as any), undefined);
+
+  // --- unit: stripImages (content-array helper; non-arrays pass through)
+  assert.equal(stripImages("plain text"), "plain text");
+  assert.deepEqual(
+    stripImages([{ type: "text", text: "hi" }, { type: "image", source: { mediaType: "image/png", data: "z" } }]),
+    [{ type: "text", text: "hi" }, { type: "image", mediaType: "image/png", placeholder: true }],
+  );
 
   // --- unit: loadConfig (pi-convention paths, project overrides global)
   const tmp = mkdtempSync(join(tmpdir(), "pi-remote-cfg-"));
@@ -198,6 +228,8 @@ async function main() {
   const home = await req(base, "/", { token: T, raw: true });
   assert.equal(home.status, 200);
   assert.match(home.body as string, /pi-remote/);
+  assert.equal(home.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(home.headers.get("access-control-allow-origin"), null, "no CORS headers on static page");
 
   // auth (missing token and wrong token both rejected)
   assert.equal((await req(base, "/api/state", {})).status, 401);
@@ -206,9 +238,17 @@ async function main() {
   assert.equal(state.status, 200);
   assert.equal(state.body.sessionName, "test-session");
   assert.equal(state.body.model, "anthropic/claude-test");
-  assert.equal(state.body.entries.length, 3, "labels filtered out");
+  assert.equal(state.body.entries.length, 4, "labels filtered out");
   const assistantEntry = state.body.entries[1];
   assert.equal(assistantEntry.message.content[1].placeholder, true, "images stripped in snapshot");
+  const customEntry = state.body.entries[3];
+  assert.equal(customEntry.kind, "custom");
+  assert.deepEqual(
+    customEntry.content[1],
+    { type: "image", mediaType: "image/png", placeholder: true },
+    "images stripped from custom entries",
+  );
+  assert.equal(state.headers.get("access-control-allow-origin"), null, "no CORS headers on data routes");
 
   // 404 / 405
   assert.equal((await req(base, "/nope", { token: T })).status, 404);
@@ -218,6 +258,7 @@ async function main() {
   const streamRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
   assert.equal(streamRes.status, 200);
   assert.match(streamRes.headers.get("content-type")!, /text\/event-stream/);
+  assert.equal(streamRes.headers.get("access-control-allow-origin"), null, "no CORS headers on SSE");
   const next = sseFrames(streamRes);
   const hello = await next();
   assert.equal(hello.event, "hello");

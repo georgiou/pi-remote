@@ -61,7 +61,7 @@ In any pi TUI session (e.g. inside tmux):
 |---|---|
 | `/web` | Start the web view (or show status if already running). Prints the URL + token and keeps it in the status bar. |
 | `/web stop` | Stop the web view. |
-| `/web restart` | Restart with a fresh token. |
+| `/web restart` | Restart with a fresh token (unless a fixed token is set in config). |
 | `/web url` | Print the URL + token again. |
 | `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP, `0.0.0.0`, or `tailscale`. |
@@ -108,7 +108,10 @@ A **fixed token** is convenient for phone access — the same URL works across r
 - Default bind is `127.0.0.1` — only local processes can reach it; the token protects against other local users/processes.
 - Over Tailscale, access is protected by Tailscale ACLs **plus** the token. Treat the token like a password: anyone with it has full control of the agent (it can run tools, e.g. bash).
 - Tokens are compared in constant time; the static page is public but contains no session data — every data route requires the token.
-- Max 5 concurrent browser clients; SSE pings every 20 s; image payloads are stripped from the wire.
+- CORS headers are intentionally absent — the UI is served same-origin, so a page on another origin cannot read the stream or send messages.
+- The token travels in the URL (`?t=`) for the SSE stream; the web UI moves it to `sessionStorage` and strips it from the URL bar on load, and the page is served with `Referrer-Policy: no-referrer`.
+- Terminal input is previewed (≤120 chars) in connected browsers so you can see what's being typed in the TUI.
+- Max 5 concurrent browser clients; SSE pings every 20 s; stalled SSE clients are dropped rather than buffered; image payloads are stripped from the wire (including custom messages).
 
 ## Overhead
 

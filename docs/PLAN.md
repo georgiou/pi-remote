@@ -26,6 +26,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 | Single-page web UI (no CDN/build) | 🔶 JS syntax-checked + protocol curl-verified; **not yet opened in a real browser** |
 | Installable pi package (`pi install` path/git) | 🔶 manifest + `pi-package` keyword present; local-path install not yet run end-to-end |
 | README / AGENTS / DESIGN / PLAN docs | ✅ |
+| Security review fixes (tailscale detector case fix, custom-entry image strip, no CORS, referrer policy, URL token strip, protocol-relative link reject, SSE backpressure, `maxConnections`, start-race guard, generic 500) | ✅ (smoke) |
 
 ### Next (finish v0.1.0)
 

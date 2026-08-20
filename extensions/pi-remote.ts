@@ -7,7 +7,7 @@
  * Terminal usage (in any pi TUI session):
  *   /web                   start the web view (or show status if running)
  *   /web stop              stop the web view
- *   /web restart           restart (generates a fresh token)
+ *   /web restart           restart (fresh token unless a fixed config token is set)
  *   /web url               print the URL with token again
  *   /web bind <addr>       (re)start bound to <addr> (ip | 0.0.0.0 | tailscale)
  *
@@ -107,11 +107,22 @@ export default function (pi: ExtensionAPI) {
     note(ctx, `pi-remote started — ${urls.length > 1 ? urls.join("  /  ") : urls[0]}`);
   };
 
+  /** In-flight start (per instance) — a concurrent /web reuses it instead of binding a second server. */
+  let starting: Promise<ServerInfo> | null = null;
   const startServer = async (ctx: ExtensionContext, opts: ServerOptions): Promise<ServerInfo> => {
-    const s = new RemoteServer({ pi, ctx }, opts);
-    const info = await s.start();
-    server = s;
-    return info;
+    if (starting) return starting;
+    const p = (async () => {
+      const s = new RemoteServer({ pi, ctx }, opts);
+      const info = await s.start();
+      server = s;
+      return info;
+    })();
+    starting = p;
+    try {
+      return await p;
+    } finally {
+      starting = null;
+    }
   };
 
   const stopServer = async (ctx?: ExtensionContext): Promise<void> => {
