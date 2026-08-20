@@ -43,6 +43,15 @@ Git:
 pi install git:github.com/<you>/pi-remote@v0.1.0
 ```
 
+Copy (recommended for development — no reference to the repo in settings):
+
+```bash
+make install     # copies into ~/.pi/agent/extensions/pi-remote (auto-discovered via package.json)
+make uninstall   # removes the copy
+```
+
+Other Makefile targets: `make test` (smoke tests), `make check` (web JS syntax), `make e2e` (tmux TUI end-to-end: `/web` → 401/200 → stop, zero LLM).
+
 Quick test without installing:
 
 ```bash
@@ -52,7 +61,7 @@ pi -e ./extensions/pi-remote.ts
 Verify with the smoke tests (no pi session or LLM needed):
 
 ```bash
-npm install && npx jiti test/smoke.ts
+npm install && npx jiti test/smoke.ts   # or: make test
 ```
 
 ## Usage

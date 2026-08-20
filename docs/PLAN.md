@@ -27,6 +27,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 | Auto-stop on quit | ✅ |
 | Single-page web UI (no CDN/build) | ✅ visually verified in Playwright headless Chromium (desktop 1280×800, mobile 390×844, token overlay, thinking toggle, composer input, zero console errors) + protocol curl |
 | Installable pi package (`pi install` path/git) | ✅ local path (tmux E2E: install → `/web` from installed package → 401/200/SSE → stop → remove; note: pi records local paths *relative* in settings.json — moving the repo breaks the ref). Git path pending a remote |
+| Copy-install without any settings link (`~/.pi/agent/extensions/pi-remote/`, auto-discovered via package.json `pi` field) + **Makefile** (`install`/`uninstall`/`test`/`check`/`e2e`) | ✅ (`make e2e` run: installed copy serves `/web`, 401/200, stop, settings.json untouched) |
 | README / AGENTS / DESIGN / PLAN docs | ✅ |
 | Security review fixes (tailscale detector case fix, custom-entry image strip, no CORS, referrer policy, URL token strip, protocol-relative link reject, SSE backpressure, `maxConnections`, start-race guard, generic 500) | ✅ (smoke) |
 | Visual pass fixes — **overlay bug** (`#overlay { display: flex }` overrode the `hidden` attribute, so the token dialog covered the whole app and intercepted every click, even on valid-token loads — invisible to all protocol-level tests) + mobile composer stacking + header title wrap | ✅ (Playwright headless, before/after screenshots) |

@@ -15,7 +15,7 @@ Guidance for AI agents (and humans) working in this repository.
 2. **Never run pi model calls in tests.** The local LLM engine (llama-server, Qwen3.8-27B) has **only 2 slots**; concurrent/continuous pi prompts queue and look like deadlocks (~14s for trivial prompts under contention). Test without the model:
    - `npx jiti test/smoke.ts` — node-level, fake bridge, real HTTP. **Run this on any change to `extensions/` or `test/`.**
    - `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension commands are dispatched by `session.prompt()` **before** the LLM, so this exercises real pi with zero model traffic.
-   - tmux TUI E2E (pattern used for verification):
+   - tmux TUI E2E — now wrapped as **`make e2e`** (installs the copy, runs the loop, cleans up). The manual pattern (useful for variations like `--session <uuid>` or extra curls):
      ```bash
      tmux new-session -d -s piw -x 200 -y 50 "cd $PWD && pi -e $PWD/extensions/pi-remote.ts"
      sleep 8; tmux send-keys -t piw "/web" Enter; sleep 2
