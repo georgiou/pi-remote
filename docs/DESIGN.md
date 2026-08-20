@@ -178,7 +178,7 @@ Non-matching: 404; wrong method: 405.
 - Model name for URL-style custom providers is long and untruncated in the header.
 - `tool_update` streaming output is not shown live (final result is).
 - One session only (explicit scope decision); no session picker.
-- Browser rendering verified only via syntax check + protocol-level curl (no real browser in dev sandbox yet).
+- Browser rendering verified via Playwright headless Chromium (desktop 1280×800, mobile 390×844, token overlay, thinking toggle, composer input); no real-device (touch/phone-on-tailnet) check yet.
 - No HTTPS — Tailscale traffic is unencrypted on the wire; fine for tailnets, noted in README.
 - Composer has no slash-command awareness: `sendUserMessage()` is called without `expandPromptTemplates`, so `/cmd` typed in the web composer is sent as a literal user message, never dispatched as an extension command. (Likely intentional — revisit if users expect `/commands` from the web.)
 

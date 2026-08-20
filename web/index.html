@@ -53,9 +53,16 @@ button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .4; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #0b1020; font-weight: 600; }
 button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
+@media (max-width: 700px) {
+  #header .title { white-space: nowrap; }
+  #composer .row { flex-wrap: wrap; }
+  #input { flex: 1 1 100%; }
+  #composer .row button { flex: 1 1 auto; }
+}
 #toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
 #toast.show { opacity: 1; }
 #overlay { position: fixed; inset: 0; background: rgba(10, 12, 16, .92); display: flex; align-items: center; justify-content: center; z-index: 10; }
+#overlay[hidden] { display: none; } /* display:flex above would otherwise override the UA [hidden] rule */
 #overlay .box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 22px; width: min(440px, 90vw); }
 #overlay input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-family: var(--mono); }
 #overlay .hint { color: var(--dim); font-size: 12px; margin-top: 10px; }

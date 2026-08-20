@@ -25,15 +25,17 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 | Web control: send / steer / follow-up / abort | ✅ (smoke + one real LLM turn via web `send`: 202 → full SSE lifecycle `input→agent→turn→message_start→deltas→message_end` → busy cleared, transcript in snapshot) |
 | Session-replacement rebind (`/resume` etc.) + `session_changed` | ✅ (tmux E2E) |
 | Auto-stop on quit | ✅ |
-| Single-page web UI (no CDN/build) | 🔶 JS syntax-checked + protocol curl-verified; **not yet opened in a real browser** |
+| Single-page web UI (no CDN/build) | ✅ visually verified in Playwright headless Chromium (desktop 1280×800, mobile 390×844, token overlay, thinking toggle, composer input, zero console errors) + protocol curl |
 | Installable pi package (`pi install` path/git) | ✅ local path (tmux E2E: install → `/web` from installed package → 401/200/SSE → stop → remove; note: pi records local paths *relative* in settings.json — moving the repo breaks the ref). Git path pending a remote |
 | README / AGENTS / DESIGN / PLAN docs | ✅ |
 | Security review fixes (tailscale detector case fix, custom-entry image strip, no CORS, referrer policy, URL token strip, protocol-relative link reject, SSE backpressure, `maxConnections`, start-race guard, generic 500) | ✅ (smoke) |
+| Visual pass fixes — **overlay bug** (`#overlay { display: flex }` overrode the `hidden` attribute, so the token dialog covered the whole app and intercepted every click, even on valid-token loads — invisible to all protocol-level tests) + mobile composer stacking + header title wrap | ✅ (Playwright headless, before/after screenshots) |
 
 ### Next (finish v0.1.0)
 
-1. **Visual browser pass** (user's machine — no browser in dev sandbox) — open the URL, look for styling/auto-scroll/mobile-width nits. The real-turn half is done: one cheap LLM turn driven via `POST /api/message` verified the full wire lifecycle (2026-08-20).
-2. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
+1. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
+
+Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/message` (full wire lifecycle verified) + Playwright headless-Chromium screenshots (desktop/mobile/token-overlay/thinking-toggle/composer). Optional: real-device check (phone on tailnet) whenever convenient.
 
 ## Backlog (post-v0.1.0, rough priority order)
 
