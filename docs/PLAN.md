@@ -6,9 +6,9 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Current status: v0.1.0
+## Current status: v0.1.0 (tagged)
 
-Core loop shipped. All verification so far used **zero LLM calls** (2-slot local engine — see `AGENTS.md` constraint #2).
+Core loop shipped. Annotated tag `v0.1.0` on `main` (2026-08-20); no git remote yet — push + git-install path (`pi install git:…@v0.1.0`) pending a remote. All verification so far used **zero LLM calls** (2-slot local engine — see `AGENTS.md` constraint #2).
 
 | Item | Status |
 |---|---|
@@ -34,7 +34,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 
 ### Next (finish v0.1.0)
 
-1. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
+1. ✅ **Tag** — `v0.1.0` annotated on `main` (2026-08-20). ⬜ **Push** — no remote exists yet; git-install path (`pi install git:…@v0.1.0`) becomes possible once one does.
 
 Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/message` (full wire lifecycle verified) + Playwright headless-Chromium screenshots (desktop/mobile/token-overlay/thinking-toggle/composer). Optional: real-device check (phone on tailnet) whenever convenient.
 
