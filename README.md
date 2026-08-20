@@ -80,7 +80,7 @@ pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detecte
 pi --web --web-bind tailscale
 ```
 
-pi-remote finds your Tailscale address(es) — the IPv4 in CGNAT `100.64.0.0/10`, and (on Linux, where the interface is named `tailscale0`) the tailnet IPv6 — and listens on **all of them, same port, no other interface**. Both URLs are printed; open `http://<tailscale-ip>:4173/?t=<token>` or `http://[fd7a:…]:4173/?t=<token>` from any device on your tailnet.
+pi-remote finds your Tailscale address(es) on the Linux `tailscale0` interface — the tailnet IPv4 and IPv6 — and listens on **all of them, same port, no other interface**. Both URLs are printed; open `http://<tailscale-ip>:4173/?t=<token>` or `http://[fd7a:…]:4173/?t=<token>` from any device on your tailnet. (Detection is Linux-only; elsewhere, pass the address explicitly.)
 
 A specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) are printed alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
 

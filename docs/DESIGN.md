@@ -12,7 +12,7 @@ See the current pi session **and** control it from a browser, while the terminal
 | Use web **and** terminal together | One session, two clients. Web input via `pi.sendUserMessage()` — the same queue as terminal input (send / steer / follow-up / abort) |
 | Start/stop at will, default off | Server object only exists between `/web` (or `--web`) and stop/quit. Zero overhead when off |
 | Minimal performance/memory overhead | In-process, zero runtime deps, no timers/forwards when no browser is connected, delta-only streaming |
-| Access via Tailscale | `--web-bind tailscale` auto-detects the tailnet IP(s) (CGNAT v4, plus `tailscale0` v6 on Linux) and listens on all of them, on no other interface |
+| Access via Tailscale | `--web-bind tailscale` reads the Linux `tailscale0` interface (v4 + v6) and listens on all of them, on no other interface |
 | Scope decisions (user-confirmed) | Full web control · current session only · installable pi package · fixed default port 4173 |
 
 ## 2. Architecture overview
@@ -70,7 +70,7 @@ tmux → pi TUI process
 - `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`).
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
-- `detectTailscaleIps()`: scans `os.networkInterfaces()` (pure Node, no shell-outs) — v4: CGNAT `100.64.0.0/10`, a `tailscale*`-named iface preferred (any CGNAT iface is the macOS `utun*` fallback); v6: global (non-link-local) address on a `tailscale*` iface (Linux naming).
+- `detectTailscaleIps()`: reads the Linux `tailscale0` interface from `os.networkInterfaces()` (pure Node, no shell-outs) — its v4 plus global (non-link-local) v6. The interface name is the whole signal; the pure `findTailscaleIps(map)` is unit-tested over fixtures.
 - Caps concurrent SSE clients at 5 (429 beyond).
 
 ### 3.3 `web/index.html` (UI)
@@ -166,7 +166,7 @@ Non-matching: 404; wrong method: 405.
 4. **Snapshot from `getBranch()`, not `buildContextEntries()`.** The web view shows the *whole* transcript (including pre-compaction messages with compaction dividers), not just what the LLM currently sees.
 5. **Token = capability.** Full agent control (it can run bash) travels with the token, so: loopback default, random per start, constant-time compare, and Tailscale binding as the remote-access mode (tailnet ACLs + token). A fixed token is supported via config for phone ergonomics — documented as a deliberate trade-off.
 6. **Config in pi's standard paths, project override per key, trust-gated.** Same convention as the bundled `sandbox` extension: global `~/.pi/agent/extensions/pi-remote.json` (`getAgentDir()`), project `<cwd>/.pi/pi-remote.json` (`CONFIG_DIR_NAME`), project wins per-key, CLI flags / command args win over both. The project file is only read when `ctx.isProjectTrusted()` — an untrusted project can't steer where the server binds or what token it uses. The pure merge lives in `server.ts` (`loadConfig`); path resolution + trust check live in the extension (`configPaths`), keeping `server.ts` free of pi imports.
-6. **Tailscale detection in pure Node** (CGNAT scan + `tailscale*` iface name) instead of shelling out to `ip`/`tailscale` — no dependency on the tailscale CLI. v6 detection relies on the Linux `tailscale0` interface name (macOS `utun*` names are not stable, so macOS gets v4 only — accepted limitation).
+6. **Tailscale detection in pure Node** (read the `tailscale0` interface) instead of shelling out to `ip`/`tailscale` — no dependency on the tailscale CLI. Linux-only by scope decision (the user runs modern Linux); other platforms can still bind via explicit IP literals, which is all the code needs.
 7. **`note()`-guarded UI calls.** The extension loads in print/json modes where `ctx.ui` may be absent; any throw there must not break the host session.
 8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
 9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful. CORS headers are deliberately absent on every route: the UI is same-origin, so a cross-origin page can't read the stream or send messages. (With a known token a direct request works the same way anyway — this shrinks surface, it is not the security gate.) The page is served with `Referrer-Policy: no-referrer` because the URL carries the token (`?t=`), and the web UI strips `?t=` from the URL bar via `history.replaceState` after moving it to `sessionStorage`.

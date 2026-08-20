@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RemoteServer, detectTailscaleIp, detectTailscaleIps, findTailscaleIp, findTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
+import { RemoteServer, detectTailscaleIps, findTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
 
@@ -161,20 +161,9 @@ async function main() {
   assert.equal(s.content[1].placeholder, true);
   assert.equal(s.content[1].data, undefined);
 
-  // --- unit: tailscale detector returns undefined or a full-CGNAT-range ip (100.64.0.0/10)
-  const ts = detectTailscaleIp();
-  assert.equal(ts === undefined || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ts), true);
-
-  // --- unit: findTailscaleIp over fixture maps (family is 4|6 on Node <17, "IPv4"|"IPv6" on >=18)
-  assert.equal(findTailscaleIp({ eth0: [{ family: "IPv4", address: "100.64.3.7" }] as any }), "100.64.3.7");
-  assert.equal(findTailscaleIp({ eth0: [{ family: 4, address: "100.127.255.1" }] as any }), "100.127.255.1");
-  assert.equal(findTailscaleIp({ eth0: [{ family: "IPv4", address: "192.168.1.5" }] as any }), undefined, "non-CGNAT ignored");
-  assert.equal(findTailscaleIp({ eth0: [{ family: "IPv4", address: "100.63.0.1" }] as any }), undefined, "below CGNAT range ignored");
-  assert.equal(
-    findTailscaleIp({ lo: [{ family: "IPv6", address: "fd7a::1" }] as any, eth0: [{ family: "IPv4", address: "100.80.0.2" }] as any }),
-    "100.80.0.2", "IPv6 skipped, CGNAT found",
-  );
-  assert.equal(findTailscaleIp({} as any), undefined);
+  // --- unit: live detector returns {} or a CGNAT v4 (100.64.0.0/10)
+  const ts = detectTailscaleIps();
+  assert.equal(ts.v4 === undefined || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ts.v4), true);
 
   // --- unit: stripImages (content-array helper; non-arrays pass through)
   assert.equal(stripImages("plain text"), "plain text");
@@ -183,7 +172,7 @@ async function main() {
     [{ type: "text", text: "hi" }, { type: "image", mediaType: "image/png", placeholder: true }],
   );
 
-  // --- unit: findTailscaleIps (v4 CGNAT + tailscale* iface v6; link-local skipped)
+  // --- unit: findTailscaleIps (Linux tailscale0: v4 + global v6; link-local skipped)
   assert.deepEqual(
     findTailscaleIps({
       tailscale0: [
@@ -194,22 +183,11 @@ async function main() {
     } as any),
     { v4: "100.75.1.2", v6: "fd7a:115c:a1e0::8001:2d60" },
   );
-  assert.deepEqual(
-    findTailscaleIps({ utun4: [{ family: "IPv4", address: "100.90.0.9", internal: false }] } as any),
-    { v4: "100.90.0.9" }, "macOS utun* fallback: v4 only",
-  );
-  assert.equal(
-    findTailscaleIps({
-      eth1: [{ family: "IPv4", address: "100.100.110.9", internal: false }],
-      tailscale0: [{ family: "IPv4", address: "100.75.9.9", internal: false }],
-    } as any).v4,
-    "100.75.9.9", "named tailscale* iface wins over stray CGNAT",
-  );
-  // loopback is never reported, even on a tailscale-named iface
-  assert.deepEqual(
-    findTailscaleIps({ tailscale0: [{ family: "IPv4", address: "100.75.1.2", internal: true }] } as any),
-    {},
-  );
+  // only the tailscale0 iface counts; everything else is ignored
+  assert.deepEqual(findTailscaleIps({ utun4: [{ family: "IPv4", address: "100.90.0.9" }] } as any), {});
+  assert.deepEqual(findTailscaleIps({ eth0: [{ family: "IPv4", address: "100.64.3.7" }] } as any), {});
+  assert.deepEqual(findTailscaleIps({ tailscale1: [{ family: "IPv4", address: "100.90.0.9" }] } as any), {});
+  assert.deepEqual(findTailscaleIps({} as any), {});
   assert.equal(urlHost("100.75.1.2"), "100.75.1.2");
   assert.equal(urlHost("fd7a::1"), "[fd7a::1]");
 

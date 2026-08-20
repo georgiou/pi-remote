@@ -33,7 +33,7 @@ export interface ServerOptions {
   port?: number;
   /**
    * Bind address: ip literal (v4 or v6), "0.0.0.0", "::" (dual-stack, all
-   * interfaces), or "tailscale" (v4 + v6 auto-detected, both listened on).
+   * interfaces), or "tailscale" (the Linux tailscale0 v4 + v6, both listened on).
    * Default: loopback only (127.0.0.1 + ::1) — even when Tailscale is present.
    */
   bind?: string;
@@ -51,63 +51,31 @@ export interface ServerInfo {
 }
 
 export interface TailscaleIps {
-  /** Tailscale IPv4 (CGNAT 100.64.0.0/10); a `tailscale*`-named iface wins, any CGNAT iface is the fallback (macOS `utun*`). */
+  /** Tailscale IPv4 on the `tailscale0` iface. */
   v4?: string;
-  /** Global (non-link-local) IPv6 on a `tailscale*` interface — Linux iface naming. */
+  /** Global (non-link-local) Tailscale IPv6 on the `tailscale0` iface. */
   v6?: string;
 }
 
-/** Tailscale addresses on this machine, if any. */
+/** Tailscale addresses on this machine, if any. Linux-only (the `tailscale0` interface). */
 export function detectTailscaleIps(): TailscaleIps {
-  let ifaces: ReturnType<typeof networkInterfaces>;
-  try {
-    ifaces = networkInterfaces();
-  } catch {
-    return {};
-  }
-  return findTailscaleIps(ifaces);
+  return findTailscaleIps(networkInterfaces());
 }
 
 /**
- * Tailscale addresses in an interfaces map. Pure over the map so it is
- * unit-testable (exported for that).
+ * Tailscale addresses: the `tailscale0` interface's IPv4 and global IPv6
+ * (link-local excluded). The interface name is the whole signal — no range
+ * matching needed. Pure over the map so it is unit-testable (exported).
  */
 export function findTailscaleIps(
   ifaces: ReturnType<typeof networkInterfaces>,
-):
-  TailscaleIps {
+): TailscaleIps {
   const out: TailscaleIps = {};
-  let cgNatV4: string | undefined;
-  for (const [name, list] of Object.entries(ifaces)) {
-    const isTsIface = name.toLowerCase().startsWith("tailscale");
-    for (const n of list ?? []) {
-      if (n.internal) continue; // loopback
-      // Node <17 reports family as 4|6 (number); Node >=18 as "IPv4"|"IPv6" (capitalized).
-      const family = String(n.family).toLowerCase();
-      const addr = n.address as string;
-      if (family === "ipv4" || family === "4") {
-        const [a, b] = addr.split(".").map(Number);
-        if (a === 100 && b >= 64 && b <= 127) {
-          if (isTsIface) out.v4 = addr; // strong signal: named tailscale*
-          else cgNatV4 ??= addr; // fallback for utun* (macOS)
-        }
-      } else if ((family === "ipv6" || family === "6") && isTsIface) {
-        if (!addr.toLowerCase().startsWith("fe80")) out.v6 ??= addr; // global only, not link-local
-      }
-    }
+  for (const n of ifaces["tailscale0"] ?? []) {
+    if (n.family === "IPv4") out.v4 ??= n.address;
+    else if (n.family === "IPv6" && !n.address.startsWith("fe80")) out.v6 ??= n.address;
   }
-  if (cgNatV4 !== undefined) out.v4 ??= cgNatV4;
   return out;
-}
-
-/** First Tailscale IPv4 (CGNAT) on this machine, if any. */
-export function detectTailscaleIp(): string | undefined {
-  return detectTailscaleIps().v4;
-}
-
-/** First CGNAT IPv4 in an interfaces map (v4-only view of findTailscaleIps). */
-export function findTailscaleIp(ifaces: ReturnType<typeof networkInterfaces>): string | undefined {
-  return findTailscaleIps(ifaces).v4;
 }
 
 /** Wrap an IPv6 literal in brackets for URL hosts; other hosts pass through. */
