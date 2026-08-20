@@ -18,7 +18,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 | Token auth (random per start + fixed via global/project config) | ✅ (smoke + E2E) |
 | pi-convention config paths (`~/.pi/agent/extensions/` + trusted `<cwd>/.pi/`, project overrides global) | ✅ (smoke + E2E merge test) |
 | `/web config` read-only provenance display (no command writes config — by convention) | ✅ (tmux E2E) |
-| Loopback default + Tailscale auto-detect bind | 🔶 detector unit-verified; no Tailscale iface in this sandbox — verify on the real machine (it should print the 100.x URL) |
+| Loopback default + Tailscale auto-detect bind | ✅ (smoke + tmux E2E on tailscale0: binds only to the 100.x IP, `/api/state` 200 via that IP, URL printed in TUI) |
 | Snapshot + SSE live stream (text, **thinking**, tools, model, compaction, session name) | ✅ (smoke + protocol-level) |
 | Web control: send / steer / follow-up / abort | ✅ (smoke; send-path exercised, LLM turn not run) |
 | Session-replacement rebind (`/resume` etc.) + `session_changed` | ✅ (tmux E2E) |
