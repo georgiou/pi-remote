@@ -22,7 +22,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 | Tailscale dual-stack listen (v4 + v6, same port) + explicit v6 literal bind + bracketed URLs | ✅ (smoke + tmux E2E) |
 | Default bind fixed to true loopback v4+v6 (was silently auto-tailscale on tailnet machines — violated the loopback default) | ✅ (smoke + tmux E2E) |
 | Snapshot + SSE live stream (text, **thinking**, tools, model, compaction, session name) | ✅ (smoke + protocol-level) |
-| Web control: send / steer / follow-up / abort | ✅ (smoke; send-path exercised, LLM turn not run) |
+| Web control: send / steer / follow-up / abort | ✅ (smoke + one real LLM turn via web `send`: 202 → full SSE lifecycle `input→agent→turn→message_start→deltas→message_end` → busy cleared, transcript in snapshot) |
 | Session-replacement rebind (`/resume` etc.) + `session_changed` | ✅ (tmux E2E) |
 | Auto-stop on quit | ✅ |
 | Single-page web UI (no CDN/build) | 🔶 JS syntax-checked + protocol curl-verified; **not yet opened in a real browser** |
@@ -32,7 +32,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 
 ### Next (finish v0.1.0)
 
-1. **Real-browser pass** — open the URL in a browser, drive a real turn (one prompt, cheap), fix rendering/UX nits. Expected: styling, auto-scroll edge cases, mobile width.
+1. **Visual browser pass** (user's machine — no browser in dev sandbox) — open the URL, look for styling/auto-scroll/mobile-width nits. The real-turn half is done: one cheap LLM turn driven via `POST /api/message` verified the full wire lifecycle (2026-08-20).
 2. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
 
 ## Backlog (post-v0.1.0, rough priority order)
