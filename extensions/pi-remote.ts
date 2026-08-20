@@ -9,12 +9,12 @@
  *   /web stop              stop the web view
  *   /web restart           restart (fresh token unless a fixed config token is set)
  *   /web url               print the URL with token again
- *   /web bind <addr>       (re)start bound to <addr> (ip | 0.0.0.0 | tailscale)
+ *   /web bind <addr>       (re)start bound to <addr> (ip v4/v6 | 0.0.0.0 | :: | tailscale = v4+v6)
  *
  * CLI flags:
  *   pi --web                          auto-start on session start
  *   pi --web --web-port 4174          custom port
- *   pi --web --web-bind tailscale     bind to the Tailscale IP (auto-detected)
+ *   pi --web --web-bind tailscale     bind to the Tailscale IP(s) (v4+v6 auto-detected)
  *
  * Config files (pi convention; project overrides global per key):
  *   global:   ~/.pi/agent/extensions/pi-remote.json
@@ -24,7 +24,7 @@
  */
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { RemoteServer, detectTailscaleIp, loadConfig, readConfigFile, sanitizeMessage, type RemoteConfig, type ServerInfo, type ServerOptions } from "./server.ts";
+import { RemoteServer, detectTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, urlHost, type RemoteConfig, type ServerInfo, type ServerOptions } from "./server.ts";
 
 /**
  * Config file paths, pi-convention (same pattern as the bundled sandbox
@@ -64,7 +64,7 @@ export default function (pi: ExtensionAPI) {
     default: "4173",
   });
   pi.registerFlag("web-bind", {
-    description: "pi-remote: bind address for --web (ip | 0.0.0.0 | tailscale)",
+    description: "pi-remote: bind address for --web (ip v4/v6 | 0.0.0.0 | :: | tailscale)",
     type: "string",
     default: "127.0.0.1",
   });
@@ -80,10 +80,14 @@ export default function (pi: ExtensionAPI) {
   };
 
   const displayUrls = (info: ServerInfo): string[] => {
-    const urls = [`${info.url}/?t=${info.token}`];
-    if (info.bind === "0.0.0.0") {
-      const ts = detectTailscaleIp();
-      if (ts) urls.unshift(`http://${ts}:${info.port}/?t=${info.token} (tailscale)`);
+    // One URL per bound address (dual-stack tailscale / loopback).
+    const urls = info.binds.map(
+      (b, i) => `${i === 0 ? info.url : `http://${urlHost(b)}:${info.port}`}/?t=${info.token}`,
+    );
+    if (info.binds.every((b) => b === "0.0.0.0" || b === "::")) {
+      const ts = detectTailscaleIps();
+      if (ts.v4) urls.unshift(`http://${urlHost(ts.v4)}:${info.port}/?t=${info.token} (tailscale)`);
+      if (ts.v6) urls.unshift(`http://${urlHost(ts.v6)}:${info.port}/?t=${info.token} (tailscale v6)`);
     }
     return urls;
   };
@@ -155,7 +159,7 @@ export default function (pi: ExtensionAPI) {
       return "default";
     };
     const port = server?.isRunning ? server.info.port : (opts.port ?? 4173);
-    const bind = server?.isRunning ? server.info.bind : (opts.bind ?? (detectTailscaleIp() ?? "127.0.0.1"));
+    const bind = server?.isRunning ? server.info.binds.join(" + ") : (opts.bind ?? "127.0.0.1");
     const lines: string[] = ["pi-remote config:"];
     if (server?.isRunning) lines.push(`  server:  running — ${server.info.url}`);
     lines.push(
@@ -220,7 +224,7 @@ export default function (pi: ExtensionAPI) {
           }
           case "bind": {
             if (!arg) {
-              note(ctx, "usage: /web bind <ip | 0.0.0.0 | tailscale>", "warning");
+              note(ctx, "usage: /web bind <ip v4/v6 | 0.0.0.0 | :: | tailscale>", "warning");
               return;
             }
             if (server?.isRunning) await stopServer(ctx);

@@ -12,7 +12,7 @@ See the current pi session **and** control it from a browser, while the terminal
 | Use web **and** terminal together | One session, two clients. Web input via `pi.sendUserMessage()` — the same queue as terminal input (send / steer / follow-up / abort) |
 | Start/stop at will, default off | Server object only exists between `/web` (or `--web`) and stop/quit. Zero overhead when off |
 | Minimal performance/memory overhead | In-process, zero runtime deps, no timers/forwards when no browser is connected, delta-only streaming |
-| Access via Tailscale | `--web-bind tailscale` auto-detects the 100.64.0.0/10 IP and binds only to it |
+| Access via Tailscale | `--web-bind tailscale` auto-detects the tailnet IP(s) (CGNAT v4, plus `tailscale0` v6 on Linux) and listens on all of them, on no other interface |
 | Scope decisions (user-confirmed) | Full web control · current session only · installable pi package · fixed default port 4173 |
 
 ## 2. Architecture overview
@@ -65,11 +65,12 @@ tmux → pi TUI process
 
 ### 3.2 `extensions/server.ts` (`RemoteServer`)
 
-- `start()`: binds `listen(port, bind)` with fallback `port..port+10` on `EADDRINUSE`; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
+- `start()`: one `node:http` server per bound address, **all on the same port** (a server can only bind one address); fallback `port..port+10` rolls back the whole set and retries the next port; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
+- Bind resolution: literal v4/v6 → that address; `0.0.0.0`/`::` → that wildcard; `tailscale` → detected v4 + v6 (v4 first); default → `127.0.0.1` + `::1` (loopback both stacks, **even when Tailscale is present**).
 - `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`).
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
-- `detectTailscaleIp()`: scans `os.networkInterfaces()` for CGNAT `100.64.0.0/10` (octets 100.64–127.x) — pure Node, no shell-outs.
+- `detectTailscaleIps()`: scans `os.networkInterfaces()` (pure Node, no shell-outs) — v4: CGNAT `100.64.0.0/10`, a `tailscale*`-named iface preferred (any CGNAT iface is the macOS `utun*` fallback); v6: global (non-link-local) address on a `tailscale*` iface (Linux naming).
 - Caps concurrent SSE clients at 5 (429 beyond).
 
 ### 3.3 `web/index.html` (UI)
@@ -165,7 +166,7 @@ Non-matching: 404; wrong method: 405.
 4. **Snapshot from `getBranch()`, not `buildContextEntries()`.** The web view shows the *whole* transcript (including pre-compaction messages with compaction dividers), not just what the LLM currently sees.
 5. **Token = capability.** Full agent control (it can run bash) travels with the token, so: loopback default, random per start, constant-time compare, and Tailscale binding as the remote-access mode (tailnet ACLs + token). A fixed token is supported via config for phone ergonomics — documented as a deliberate trade-off.
 6. **Config in pi's standard paths, project override per key, trust-gated.** Same convention as the bundled `sandbox` extension: global `~/.pi/agent/extensions/pi-remote.json` (`getAgentDir()`), project `<cwd>/.pi/pi-remote.json` (`CONFIG_DIR_NAME`), project wins per-key, CLI flags / command args win over both. The project file is only read when `ctx.isProjectTrusted()` — an untrusted project can't steer where the server binds or what token it uses. The pure merge lives in `server.ts` (`loadConfig`); path resolution + trust check live in the extension (`configPaths`), keeping `server.ts` free of pi imports.
-6. **Tailscale detection in pure Node** (CGNAT scan) instead of shelling out to `ip`/`tailscale` — works on Linux/macOS identically, no dependency on the tailscale CLI.
+6. **Tailscale detection in pure Node** (CGNAT scan + `tailscale*` iface name) instead of shelling out to `ip`/`tailscale` — no dependency on the tailscale CLI. v6 detection relies on the Linux `tailscale0` interface name (macOS `utun*` names are not stable, so macOS gets v4 only — accepted limitation).
 7. **`note()`-guarded UI calls.** The extension loads in print/json modes where `ctx.ui` may be absent; any throw there must not break the host session.
 8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
 9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful. CORS headers are deliberately absent on every route: the UI is same-origin, so a cross-origin page can't read the stream or send messages. (With a known token a direct request works the same way anyway — this shrinks surface, it is not the security gate.) The page is served with `Referrer-Policy: no-referrer` because the URL carries the token (`?t=`), and the web UI strips `?t=` from the URL bar via `history.replaceState` after moving it to `sessionStorage`.
@@ -186,5 +187,5 @@ Non-matching: 404; wrong method: 405.
 | State | Cost |
 |---|---|
 | Off (default) | Registration of 1 command + 3 flags + ~15 no-op event subscriptions. No sockets, timers, or files touched. |
-| On, 0 browsers | One idle `node:http` server (~a few MB RSS, ~0 CPU). `forward()` early-returns before JSON serialization. |
+| On, 0 browsers | One idle `node:http` server per bound address (default: 2 — loopback v4 + v6; `tailscale`: 1–2). `forward()` early-returns before JSON serialization. |
 | On, N≤5 browsers | 20 s ping writes; per-token SSE frames ~10–50 B; one snapshot per connect/reconnect (O(transcript size)); snapshot images stripped |

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RemoteServer, detectTailscaleIp, findTailscaleIp, loadConfig, readConfigFile, sanitizeMessage, stripImages } from "../extensions/server.ts";
+import { RemoteServer, detectTailscaleIp, detectTailscaleIps, findTailscaleIp, findTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
 
@@ -183,6 +183,36 @@ async function main() {
     [{ type: "text", text: "hi" }, { type: "image", mediaType: "image/png", placeholder: true }],
   );
 
+  // --- unit: findTailscaleIps (v4 CGNAT + tailscale* iface v6; link-local skipped)
+  assert.deepEqual(
+    findTailscaleIps({
+      tailscale0: [
+        { family: "IPv4", address: "100.75.1.2", internal: false },
+        { family: "IPv6", address: "fd7a:115c:a1e0::8001:2d60", internal: false },
+        { family: "IPv6", address: "fe80::d382:e05e:c009:da93", internal: false },
+      ],
+    } as any),
+    { v4: "100.75.1.2", v6: "fd7a:115c:a1e0::8001:2d60" },
+  );
+  assert.deepEqual(
+    findTailscaleIps({ utun4: [{ family: "IPv4", address: "100.90.0.9", internal: false }] } as any),
+    { v4: "100.90.0.9" }, "macOS utun* fallback: v4 only",
+  );
+  assert.equal(
+    findTailscaleIps({
+      eth1: [{ family: "IPv4", address: "100.100.110.9", internal: false }],
+      tailscale0: [{ family: "IPv4", address: "100.75.9.9", internal: false }],
+    } as any).v4,
+    "100.75.9.9", "named tailscale* iface wins over stray CGNAT",
+  );
+  // loopback is never reported, even on a tailscale-named iface
+  assert.deepEqual(
+    findTailscaleIps({ tailscale0: [{ family: "IPv4", address: "100.75.1.2", internal: true }] } as any),
+    {},
+  );
+  assert.equal(urlHost("100.75.1.2"), "100.75.1.2");
+  assert.equal(urlHost("fd7a::1"), "[fd7a::1]");
+
   // --- unit: loadConfig (pi-convention paths, project overrides global)
   const tmp = mkdtempSync(join(tmpdir(), "pi-remote-cfg-"));
   const globalCfg = join(tmp, "global.json");
@@ -316,6 +346,40 @@ async function main() {
   assert.equal((await req(`http://127.0.0.1:${info2.port}`, "/api/state", { token: "nope-nope-1" })).status, 401);
   await s2.stop();
   assert.equal(s2.isRunning, false);
+
+  // default bind: loopback v4+v6 only — even when a Tailscale iface exists
+  const sDefault = new RemoteServer(bridge, { port: BASE_PORT + 200 });
+  assert.deepEqual(sDefault.info.binds, ["127.0.0.1", "::1"]);
+  const infoD = await sDefault.start();
+  assert.equal(infoD.url, `http://localhost:${infoD.port}`);
+  assert.equal((await req(`http://localhost:${infoD.port}`, "/api/state", { token: infoD.token })).status, 200);
+  assert.equal(
+    (await req(`http://[::1]:${infoD.port}`, "/api/state", { token: infoD.token })).status,
+    200, "v6 loopback also reachable",
+  );
+  await sDefault.stop();
+
+  // "tailscale" bind: one server per detected tailnet address, same port
+  const sTs = new RemoteServer(bridge, { port: BASE_PORT + 220, bind: "tailscale" });
+  const detected = detectTailscaleIps();
+  const expected = [detected.v4, detected.v6].filter((x): x is string => x !== undefined);
+  const infoTs = await sTs.start();
+  assert.deepEqual(infoTs.binds, expected.length ? expected : ["127.0.0.1"]);
+  for (const b of infoTs.binds) {
+    assert.equal(
+      (await req(`http://${urlHost(b)}:${infoTs.port}`, "/api/state", { token: infoTs.token })).status,
+      200, `state reachable on ${b}`,
+    );
+  }
+  await sTs.stop();
+  assert.equal(sTs.isRunning, false);
+
+  // IPv6 literal bind: single v6 server
+  const s6 = new RemoteServer(bridge, { port: BASE_PORT + 230, bind: "::1" });
+  const info6 = await s6.start();
+  assert.deepEqual(info6.binds, ["::1"]);
+  assert.equal((await req(`http://[::1]:${info6.port}`, "/api/state", { token: info6.token })).status, 200);
+  await s6.stop();
 
   // stop via API
   const stopRes = await req(base, "/api/stop", { method: "POST", token: T });

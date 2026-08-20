@@ -80,9 +80,9 @@ pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detecte
 pi --web --web-bind tailscale
 ```
 
-pi-remote finds your Tailscale IP (CGNAT `100.64.0.0/10`) and binds **only** to that interface. Open `http://<tailscale-ip>:4173/?t=<token>` from any device on your tailnet.
+pi-remote finds your Tailscale address(es) — the IPv4 in CGNAT `100.64.0.0/10`, and (on Linux, where the interface is named `tailscale0`) the tailnet IPv6 — and listens on **all of them, same port, no other interface**. Both URLs are printed; open `http://<tailscale-ip>:4173/?t=<token>` or `http://[fd7a:…]:4173/?t=<token>` from any device on your tailnet.
 
-With `--web-bind 0.0.0.0` (all interfaces) it additionally prints the Tailscale URL alongside the localhost one. Prefer `tailscale` over `0.0.0.0` — it avoids exposing the port on your LAN.
+A specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) are printed alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
 
 ### Config files
 
@@ -105,7 +105,7 @@ A **fixed token** is convenient for phone access — the same URL works across r
 
 ## Security model
 
-- Default bind is `127.0.0.1` — only local processes can reach it; the token protects against other local users/processes.
+- Default bind is loopback (`127.0.0.1` + `::1`) — only local processes can reach it, **even when Tailscale is present** (tailnet binding is opt-in via `tailscale`, an explicit IP, or `0.0.0.0`/`::`); the token protects against other local users/processes.
 - Over Tailscale, access is protected by Tailscale ACLs **plus** the token. Treat the token like a password: anyone with it has full control of the agent (it can run tools, e.g. bash).
 - Tokens are compared in constant time; the static page is public but contains no session data — every data route requires the token.
 - CORS headers are intentionally absent — the UI is served same-origin, so a page on another origin cannot read the stream or send messages.

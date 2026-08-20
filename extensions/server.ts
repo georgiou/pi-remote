@@ -29,9 +29,13 @@ export interface Bridge {
 }
 
 export interface ServerOptions {
-  /** Port to listen on (default 4173). On EADDRINUSE tries port+1 .. port+10. */
+  /** Port to listen on (default 4173). On EADDRINUSE tries port+1 .. port+10 (all bound addresses together). */
   port?: number;
-  /** Bind address: ip literal, "0.0.0.0", or "tailscale" (auto-detected). Default 127.0.0.1. */
+  /**
+   * Bind address: ip literal (v4 or v6), "0.0.0.0", "::" (dual-stack, all
+   * interfaces), or "tailscale" (v4 + v6 auto-detected, both listened on).
+   * Default: loopback only (127.0.0.1 + ::1) — even when Tailscale is present.
+   */
   bind?: string;
   /** Fixed token (min 8 chars). A random one is generated per start if omitted. */
   token?: string;
@@ -39,40 +43,76 @@ export interface ServerOptions {
 
 export interface ServerInfo {
   port: number;
-  bind: string;
+  /** Every address the server listens on (e.g. tailscale v4 + v6; loopback v4 + v6 by default). */
+  binds: string[];
   token: string;
-  /** Base URL without token, e.g. http://100.64.0.5:4173 */
+  /** Primary base URL (first bound address) without token, e.g. http://100.64.0.5:4173 */
   url: string;
 }
 
-/** Find the first Tailscale IP (CGNAT 100.64.0.0/10) on this machine, if any. */
-export function detectTailscaleIp(): string | undefined {
+export interface TailscaleIps {
+  /** Tailscale IPv4 (CGNAT 100.64.0.0/10); a `tailscale*`-named iface wins, any CGNAT iface is the fallback (macOS `utun*`). */
+  v4?: string;
+  /** Global (non-link-local) IPv6 on a `tailscale*` interface — Linux iface naming. */
+  v6?: string;
+}
+
+/** Tailscale addresses on this machine, if any. */
+export function detectTailscaleIps(): TailscaleIps {
   let ifaces: ReturnType<typeof networkInterfaces>;
   try {
     ifaces = networkInterfaces();
   } catch {
-    return undefined;
+    return {};
   }
-  return findTailscaleIp(ifaces);
+  return findTailscaleIps(ifaces);
 }
 
 /**
- * First CGNAT 100.64.0.0/10 IPv4 address in an interfaces map, if any.
- * Pure over the map so it is unit-testable (exported for that).
+ * Tailscale addresses in an interfaces map. Pure over the map so it is
+ * unit-testable (exported for that).
  */
-export function findTailscaleIp(
+export function findTailscaleIps(
   ifaces: ReturnType<typeof networkInterfaces>,
-): string | undefined {
-  for (const list of Object.values(ifaces)) {
+):
+  TailscaleIps {
+  const out: TailscaleIps = {};
+  let cgNatV4: string | undefined;
+  for (const [name, list] of Object.entries(ifaces)) {
+    const isTsIface = name.toLowerCase().startsWith("tailscale");
     for (const n of list ?? []) {
+      if (n.internal) continue; // loopback
       // Node <17 reports family as 4|6 (number); Node >=18 as "IPv4"|"IPv6" (capitalized).
       const family = String(n.family).toLowerCase();
-      if (family !== "ipv4" && family !== "4") continue;
-      const [a, b] = (n.address as string).split(".").map(Number);
-      if (a === 100 && b >= 64 && b <= 127) return n.address as string;
+      const addr = n.address as string;
+      if (family === "ipv4" || family === "4") {
+        const [a, b] = addr.split(".").map(Number);
+        if (a === 100 && b >= 64 && b <= 127) {
+          if (isTsIface) out.v4 = addr; // strong signal: named tailscale*
+          else cgNatV4 ??= addr; // fallback for utun* (macOS)
+        }
+      } else if ((family === "ipv6" || family === "6") && isTsIface) {
+        if (!addr.toLowerCase().startsWith("fe80")) out.v6 ??= addr; // global only, not link-local
+      }
     }
   }
-  return undefined;
+  if (cgNatV4 !== undefined) out.v4 ??= cgNatV4;
+  return out;
+}
+
+/** First Tailscale IPv4 (CGNAT) on this machine, if any. */
+export function detectTailscaleIp(): string | undefined {
+  return detectTailscaleIps().v4;
+}
+
+/** First CGNAT IPv4 in an interfaces map (v4-only view of findTailscaleIps). */
+export function findTailscaleIp(ifaces: ReturnType<typeof networkInterfaces>): string | undefined {
+  return findTailscaleIps(ifaces).v4;
+}
+
+/** Wrap an IPv6 literal in brackets for URL hosts; other hosts pass through. */
+export function urlHost(addr: string): string {
+  return addr.includes(":") ? `[${addr}]` : addr;
 }
 
 /** pi-remote config (all keys optional; see docs for paths). */
@@ -170,7 +210,8 @@ function loadHtml(): string {
 
 export class RemoteServer {
   readonly info: ServerInfo;
-  private httpServer?: Server;
+  /** One http server per bound address (dual-stack tailscale / loopback). */
+  private httpServers: Server[] = [];
   private clients = new Set<ServerResponse>();
   /** Consecutive slow (backpressured) writes per SSE client, for stalled-client detection. */
   private slowClients = new WeakMap<ServerResponse, number>();
@@ -180,12 +221,24 @@ export class RemoteServer {
 
   constructor(bridge: Bridge, opts: ServerOptions = {}) {
     this.bridge = bridge;
-    const bind =
-      opts.bind && opts.bind !== "tailscale" ? opts.bind : (detectTailscaleIp() ?? "127.0.0.1");
+    let binds: string[];
+    if (opts.bind === "tailscale") {
+      // Listen on every tailnet family present (v4 first: most tailnet
+      // clients can route it). Falls back to loopback when undetected.
+      const ts = detectTailscaleIps();
+      binds = [ts.v4, ts.v6].filter((x): x is string => x !== undefined);
+      if (binds.length === 0) binds = ["127.0.0.1"];
+    } else if (opts.bind) {
+      binds = [opts.bind];
+    } else {
+      // Loopback by default — even when Tailscale is present. Tailnet
+      // exposure is opt-in ("tailscale", an explicit IP, or 0.0.0.0/::).
+      binds = ["127.0.0.1", "::1"];
+    }
     const port = opts.port && Number.isFinite(opts.port) && opts.port > 0 ? Math.floor(opts.port) : 4173;
     this.info = {
       port,
-      bind,
+      binds,
       token:
         opts.token && opts.token.length >= 8
           ? opts.token
@@ -203,9 +256,9 @@ export class RemoteServer {
     this.bridge = bridge;
   }
 
-  async start(): Promise<ServerInfo> {
-    if (this.running) return this.info;
-    const httpServer = createServer((req, res) => {
+  /** One node:http server (a server can only bind one address). */
+  private makeServer(): Server {
+    const s = createServer((req, res) => {
       this.handle(req, res).catch((err) => {
         // Log internally; don't echo unexpected errors (paths, internals) to clients.
         console.error(`[pi-remote] request handler error: ${err?.message ?? err}`);
@@ -217,31 +270,61 @@ export class RemoteServer {
         }
       });
     });
-    // Bound total connections (FD exhaustion) if bound non-loopback.
-    httpServer.maxConnections = 100;
+    // Bound total connections per socket (FD exhaustion) if bound non-loopback.
+    s.maxConnections = 100;
+    return s;
+  }
+
+  async start(): Promise<ServerInfo> {
+    if (this.running) return this.info;
+    // One server per bound address, all on the SAME port. Port fallback rolls
+    // back the whole set and retries the next port, so the URL is one port for
+    // every bound address.
+    let servers: Server[] = [];
     let bound: number | undefined;
-    for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
+    outer: for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
       const port = this.info.port + offset;
-      try {
-        await new Promise<void>((ok, fail) => {
-          httpServer.once("error", fail);
-          httpServer.listen(port, this.info.bind, () => {
-            httpServer.removeListener("error", fail);
-            ok();
+      const round: Server[] = [];
+      for (const addr of this.info.binds) {
+        const s = this.makeServer();
+        try {
+          await new Promise<void>((ok, fail) => {
+            s.once("error", fail);
+            s.listen(port, addr, () => {
+              s.removeListener("error", fail);
+              ok();
+            });
           });
-        });
-        bound = port;
-        break;
-      } catch (err: any) {
-        if (err?.code !== "EADDRINUSE") throw err;
+          round.push(s);
+        } catch (err: any) {
+          for (const s2 of round) {
+            try {
+              s2.close();
+            } catch {
+              /* ignore */
+            }
+          }
+          if (err?.code !== "EADDRINUSE") throw err;
+          continue outer;
+        }
       }
+      servers = round;
+      bound = port;
+      break;
     }
-    if (bound === undefined) {
-      throw new Error(`no free port in ${this.info.port}..${this.info.port + PORT_FALLBACK}`);
+    if (bound === undefined || servers.length === 0) {
+      throw new Error(
+        `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${this.info.port + PORT_FALLBACK}`,
+      );
     }
-    this.httpServer = httpServer;
+    this.httpServers = servers;
     this.info.port = bound;
-    this.info.url = `http://${this.info.bind === "0.0.0.0" ? "localhost" : this.info.bind}:${bound}`;
+    const first = this.info.binds[0];
+    const host =
+      first === "0.0.0.0" || first === "::" || first === "127.0.0.1" || first === "::1"
+        ? "localhost"
+        : urlHost(first);
+    this.info.url = `http://${host}:${bound}`;
     this.running = true;
     this.pingTimer = setInterval(() => {
       for (const res of this.clients) {
@@ -268,14 +351,18 @@ export class RemoteServer {
       }
     }
     this.clients.clear();
-    const s = this.httpServer;
-    this.httpServer = undefined;
-    if (!s) return;
-    await new Promise<void>((ok) => {
-      const t = setTimeout(ok, 500);
-      t.unref?.();
-      s.close(() => ok());
-    });
+    const servers = this.httpServers;
+    this.httpServers = [];
+    await Promise.all(
+      servers.map(
+        (s) =>
+          new Promise<void>((ok) => {
+            const t = setTimeout(ok, 500);
+            t.unref?.();
+            s.close(() => ok());
+          }),
+      ),
+    );
   }
 
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
