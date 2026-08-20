@@ -1,0 +1,78 @@
+# pi-remote — Plan & Status
+
+Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rules in `AGENTS.md`.
+
+## Legend
+
+- ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
+
+## Current status: v0.1.0
+
+Core loop shipped. All verification so far used **zero LLM calls** (2-slot local engine — see `AGENTS.md` constraint #2).
+
+| Item | Status |
+|---|---|
+| In-process extension, zero runtime deps | ✅ |
+| `/web` start/stop/restart/url/bind in TUI | ✅ (tmux E2E) |
+| `--web` / `--web-port` / `--web-bind` flags | ✅ |
+| Token auth (random per start + fixed via global/project config) | ✅ (smoke + E2E) |
+| pi-convention config paths (`~/.pi/agent/extensions/` + trusted `<cwd>/.pi/`, project overrides global) | ✅ (smoke + E2E merge test) |
+| `/web config` read-only provenance display (no command writes config — by convention) | ✅ (tmux E2E) |
+| Loopback default + Tailscale auto-detect bind | 🔶 detector unit-verified; no Tailscale iface in this sandbox — verify on the real machine (it should print the 100.x URL) |
+| Snapshot + SSE live stream (text, **thinking**, tools, model, compaction, session name) | ✅ (smoke + protocol-level) |
+| Web control: send / steer / follow-up / abort | ✅ (smoke; send-path exercised, LLM turn not run) |
+| Session-replacement rebind (`/resume` etc.) + `session_changed` | ✅ (tmux E2E) |
+| Auto-stop on quit | ✅ |
+| Single-page web UI (no CDN/build) | 🔶 JS syntax-checked + protocol curl-verified; **not yet opened in a real browser** |
+| Installable pi package (`pi install` path/git) | 🔶 manifest + `pi-package` keyword present; local-path install not yet run end-to-end |
+| README / AGENTS / DESIGN / PLAN docs | ✅ |
+
+### Next (finish v0.1.0)
+
+1. **Real-browser pass** — open the URL in a browser, drive a real turn (one prompt, cheap), fix rendering/UX nits. Expected: styling, auto-scroll edge cases, mobile width.
+2. **Local install test** — `pi install /home/georgiou/Projects/pi-remote` (user settings), confirm `/web` appears, `pi remove` to undo.
+3. **Tag & (optionally) push** — `git init`/tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
+
+## Backlog (post-v0.1.0, rough priority order)
+
+### Q1 — polish (small, high value)
+
+- ⬜ **Truncate model name** in web header + TUI status bar (URL-style provider ids are long).
+- ⬜ **Reconnect backoff** — currently fixed 2 s; add jittered exponential backoff + "reconnecting…" indicator.
+- ⬜ **Multi-tab awareness** — label clients (e.g. `?name=iPad`), show connected-client count in header; warn on N=5.
+- ⬜ **Image upload** in composer (base64 → `sendUserMessage` image content); render inbound images (currently placeholder).
+- ⬜ **Tool streaming preview** — surface `tool_update.partialResult` live in the tool `<details>` (currently final-only).
+- ⬜ **Virtualize long transcripts** — 10k+ message sessions render fully today; add a simple windowing or "load last N + expand older" for large branches.
+- ⬜ **Theme** — respect `prefers-color-scheme` (dark today only).
+
+### Q2 — features
+
+- ⬜ **Slash commands from web** — opt-in: detect `/cmd` in composer, dispatch via `sendUserMessage({ expandPromptTemplates: true })` or a dedicated route; list available commands in a dropdown (`pi.getCommands()`).
+- ⬜ **Session actions from web** — `new session`, `rename` (`pi.setSessionName`), maybe `fork`; keep current-session-only scope for *viewing* but allow lifecycle actions.
+- ⬜ **Model/thinking control from web** — pick from `ctx.scopedModels` / set thinking level.
+- ⬜ **Read-only token** — second token type that enables state/stream but rejects message/abort/stop (for sharing a view).
+- ⬜ **HTTPS via tailscale serve** — document (or one-shot `tailscale serve --bg`) to terminate TLS on the tailnet.
+- ⬜ **`/web token`** — regenerate token at runtime (invalidates existing tabs).
+
+### Q3 — packaging & distribution
+
+- ⬜ Publish to npm (scoped) for `pi install npm:@scope/pi-remote`.
+- ⬜ Gallery metadata: `image`/`video` in `package.json` `pi` key (screenshot of the UI).
+- ⬜ CI: run `npx jiti test/smoke.ts` + `node --check` on web JS on push.
+- ⬜ Browser E2E (Playwright against the fake-bridge harness) to de-risk UI changes without the 2-slot engine.
+
+## Non-goals (explicit scope decisions)
+
+- ➖ **Multi-session dashboard / session picker** — user chose "current session only".
+- ➖ **Pixel-perfect TUI mirror** (xterm.js + tmux `pipe-pane`) — structured transcript view chosen; raw-keystroke input has no steer/followUp/stop semantics.
+- ➖ **Remote machine execution** (ssh.ts-style tool delegation) — different product.
+- ➖ **WebSocket transport** — SSE covers the traffic profile (see DESIGN §6.1).
+- ➖ **Auth beyond token** (OAuth, per-user accounts) — single-user tool; token + tailnet ACLs is the threat model.
+- ➖ **Building/bundling the web UI** — single-file constraint is deliberate (zero-dep, copy-anywhere).
+
+## Test strategy (summary — details in AGENTS.md #2)
+
+1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens).
+2. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
+3. tmux TUI E2E — real session: `/web` → curl state/SSE → `/resume` rebind → `/web stop`.
+4. One real model turn per UI change batch (batch them; the engine has 2 slots).

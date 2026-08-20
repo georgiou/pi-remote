@@ -1,0 +1,466 @@
+/**
+ * pi-remote server — a minimal HTTP + SSE server that mirrors a live pi session.
+ *
+ * Zero runtime dependencies (Node builtins only). Runs in-process as part of
+ * the pi-remote extension, started on demand (default: off).
+ *
+ * Routes:
+ *   GET  /              static web UI (open; contains no session data)
+ *   GET  /api/state     JSON snapshot of the current session (auth)
+ *   GET  /api/stream    SSE event stream (auth). First frame: `hello` with snapshot.
+ *   POST /api/message   send user input: { text, mode: "send"|"steer"|"followUp" } (auth)
+ *   POST /api/abort     abort the current agent run (auth)
+ *   POST /api/stop      stop this server (auth)
+ *
+ * Auth: a random per-start token (or a fixed one from config). Accepted via
+ * `?t=` query param, `Authorization: Bearer <token>`, or `x-pi-remote-token`.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { networkInterfaces } from "node:os";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+/** Live handle to the current session. Re-bound on session replacement. */
+export interface Bridge {
+  pi: ExtensionAPI;
+  ctx: ExtensionContext;
+}
+
+export interface ServerOptions {
+  /** Port to listen on (default 4173). On EADDRINUSE tries port+1 .. port+10. */
+  port?: number;
+  /** Bind address: ip literal, "0.0.0.0", or "tailscale" (auto-detected). Default 127.0.0.1. */
+  bind?: string;
+  /** Fixed token (min 8 chars). A random one is generated per start if omitted. */
+  token?: string;
+}
+
+export interface ServerInfo {
+  port: number;
+  bind: string;
+  token: string;
+  /** Base URL without token, e.g. http://100.64.0.5:4173 */
+  url: string;
+}
+
+/** Find the first Tailscale IP (CGNAT 100.64.0.0/10) on this machine, if any. */
+export function detectTailscaleIp(): string | undefined {
+  let ifaces: ReturnType<typeof networkInterfaces>;
+  try {
+    ifaces = networkInterfaces();
+  } catch {
+    return undefined;
+  }
+  for (const list of Object.values(ifaces)) {
+    for (const n of list ?? []) {
+      const family = typeof n.family === "string" ? n.family : n.family === 4 ? "ipv4" : "";
+      if (family !== "ipv4") continue;
+      const [a, b] = (n.address as string).split(".").map(Number);
+      if (a === 100 && b >= 64 && b <= 127) return n.address as string;
+    }
+  }
+  return undefined;
+}
+
+/** pi-remote config (all keys optional; see docs for paths). */
+export interface RemoteConfig {
+  port?: number;
+  bind?: string;
+  token?: string;
+}
+
+/** Result of reading one config file. */
+export interface ConfigFileRead {
+  /** Parsed values ({} when missing or unparseable). */
+  value: Partial<RemoteConfig>;
+  /** True when the file did not exist. */
+  missing: boolean;
+  /** Parse error message when the file existed but was invalid. */
+  error?: string;
+}
+
+/** Read a single config file. Missing → {value:{},missing:true}; bad JSON → warn + ignore. */
+export function readConfigFile(p: string): ConfigFileRead {
+  let raw: string;
+  try {
+    raw = readFileSync(p, "utf8");
+  } catch {
+    return { value: {}, missing: true };
+  }
+  try {
+    return { value: JSON.parse(raw) as Partial<RemoteConfig>, missing: false };
+  } catch (e: any) {
+    console.error(`[pi-remote] could not parse ${p}: ${e?.message ?? e}`);
+    return { value: {}, missing: false, error: String(e?.message ?? e) };
+  }
+}
+
+/**
+ * Read and merge pi-remote config files.
+ *
+ * `paths.global` and `paths.project` are plain file paths; the caller decides
+ * which exist and whether the project one is trusted. Project wins per-key.
+ * Missing files are ignored; unparseable files warn and are ignored.
+ */
+export function loadConfig(paths: { global?: string; project?: string }): RemoteConfig {
+  const read = (p?: string): Partial<RemoteConfig> => (p ? readConfigFile(p).value : {});
+  return { ...read(paths.global), ...read(paths.project) };
+}
+
+/** Strip bulky payloads (e.g. base64 images) before sending over the wire. */
+export function sanitizeMessage(msg: unknown): unknown {
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return msg;
+  const m = msg as Record<string, unknown>;
+  if (!Array.isArray(m.content)) return m;
+  return {
+    ...m,
+    content: m.content.map((c: any) =>
+      c && c.type === "image"
+        ? { type: "image", mediaType: c.source?.mediaType ?? c.mediaType ?? null, placeholder: true }
+        : c,
+    ),
+  };
+}
+
+/** Run fn, returning undefined on any error instead of throwing. */
+function safe<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
+const PORT_FALLBACK = 10;
+const MAX_CLIENTS = 5;
+const MAX_BODY = 1024 * 1024;
+
+let htmlCache: string | null | undefined;
+function loadHtml(): string {
+  if (htmlCache !== undefined) return htmlCache;
+  try {
+    htmlCache = readFileSync(resolve(__dirname, "../web/index.html"), "utf8");
+  } catch {
+    htmlCache =
+      "<!doctype html><meta charset='utf-8'><title>pi-remote</title>" +
+      "<body style='font-family:monospace;background:#111;color:#ddd;padding:2rem'>" +
+      "<h2>pi-remote</h2><p>web/index.html not found relative to the extension directory.</p>";
+  }
+  return htmlCache;
+}
+
+export class RemoteServer {
+  readonly info: ServerInfo;
+  private httpServer?: Server;
+  private clients = new Set<ServerResponse>();
+  private bridge: Bridge;
+  private running = false;
+  private pingTimer?: ReturnType<typeof setInterval>;
+
+  constructor(bridge: Bridge, opts: ServerOptions = {}) {
+    this.bridge = bridge;
+    const bind =
+      opts.bind && opts.bind !== "tailscale" ? opts.bind : (detectTailscaleIp() ?? "127.0.0.1");
+    const port = opts.port && Number.isFinite(opts.port) && opts.port > 0 ? Math.floor(opts.port) : 4173;
+    this.info = {
+      port,
+      bind,
+      token:
+        opts.token && opts.token.length >= 8
+          ? opts.token
+          : randomBytes(16).toString("base64url"),
+      url: "",
+    };
+  }
+
+  get isRunning(): boolean {
+    return this.running;
+  }
+
+  /** Point the server at a new session (session replacement). */
+  rebind(bridge: Bridge): void {
+    this.bridge = bridge;
+  }
+
+  async start(): Promise<ServerInfo> {
+    if (this.running) return this.info;
+    const httpServer = createServer((req, res) => {
+      this.handle(req, res).catch((err) => {
+        try {
+          if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: String(err?.message ?? err) }));
+        } catch {
+          /* ignore */
+        }
+      });
+    });
+    let bound: number | undefined;
+    for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
+      const port = this.info.port + offset;
+      try {
+        await new Promise<void>((ok, fail) => {
+          httpServer.once("error", fail);
+          httpServer.listen(port, this.info.bind, () => {
+            httpServer.removeListener("error", fail);
+            ok();
+          });
+        });
+        bound = port;
+        break;
+      } catch (err: any) {
+        if (err?.code !== "EADDRINUSE") throw err;
+      }
+    }
+    if (bound === undefined) {
+      throw new Error(`no free port in ${this.info.port}..${this.info.port + PORT_FALLBACK}`);
+    }
+    this.httpServer = httpServer;
+    this.info.port = bound;
+    this.info.url = `http://${this.info.bind === "0.0.0.0" ? "localhost" : this.info.bind}:${bound}`;
+    this.running = true;
+    this.pingTimer = setInterval(() => {
+      for (const res of this.clients) {
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 20_000);
+    this.pingTimer.unref?.();
+    return this.info;
+  }
+
+  async stop(): Promise<void> {
+    if (!this.running) return;
+    this.running = false;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    for (const res of this.clients) {
+      try {
+        res.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.clients.clear();
+    const s = this.httpServer;
+    this.httpServer = undefined;
+    if (!s) return;
+    await new Promise<void>((ok) => {
+      const t = setTimeout(ok, 500);
+      t.unref?.();
+      s.close(() => ok());
+    });
+  }
+
+  /** Broadcast a wire event to all connected clients. No-op when none are connected. */
+  forward(event: Record<string, unknown>): void {
+    if (!this.running || this.clients.size === 0) return;
+    const frame = `event: msg\ndata: ${JSON.stringify(event)}\n\n`;
+    for (const res of this.clients) {
+      try {
+        res.write(frame);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Current session snapshot for initial page load / reconnects. */
+  snapshot(): Record<string, unknown> {
+    const { pi, ctx } = this.bridge;
+    const entries: unknown[] = [];
+    try {
+      for (const entry of ctx.sessionManager.getBranch()) {
+        if (entry.type === "message") {
+          entries.push({
+            kind: "message",
+            id: entry.id,
+            timestamp: entry.timestamp,
+            message: sanitizeMessage(entry.message),
+          });
+        } else if (entry.type === "compaction") {
+          entries.push({
+            kind: "compaction",
+            id: entry.id,
+            timestamp: entry.timestamp,
+            summary: entry.summary,
+            tokensBefore: entry.tokensBefore,
+          });
+        } else if (entry.type === "custom_message" && entry.display) {
+          entries.push({
+            kind: "custom",
+            id: entry.id,
+            timestamp: entry.timestamp,
+            content: entry.content,
+          });
+        }
+      }
+    } catch {
+      /* sessionManager not ready */
+    }
+    const model = ctx.model;
+    return {
+      sessionId: safe(() => ctx.sessionManager.getSessionId()) ?? null,
+      sessionFile: safe(() => ctx.sessionManager.getSessionFile()) ?? null,
+      sessionName: safe(() => pi.getSessionName()) ?? null,
+      cwd: ctx.cwd,
+      model: model ? `${model.provider}/${model.id}` : null,
+      thinkingLevel: ctx.thinkingLevel ?? null,
+      busy: safe(() => !ctx.isIdle()) ?? false,
+      usage: safe(() => ctx.getContextUsage()) ?? null,
+      entries,
+    };
+  }
+
+  // ------------------------------------------------------------------- HTTP
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://localhost");
+
+    if (url.pathname === "/" && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(req.method === "HEAD" ? "" : loadHtml());
+      return;
+    }
+
+    if (!this.checkAuth(req, url)) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+
+    switch (url.pathname) {
+      case "/api/state": {
+        if (req.method !== "GET") return this.notAllowed(res);
+        this.json(res, 200, this.snapshot());
+        return;
+      }
+      case "/api/stream": {
+        if (req.method !== "GET") return this.notAllowed(res);
+        this.addClient(res);
+        return;
+      }
+      case "/api/message": {
+        if (req.method !== "POST") return this.notAllowed(res);
+        await this.handleMessage(req, res);
+        return;
+      }
+      case "/api/abort": {
+        if (req.method !== "POST") return this.notAllowed(res);
+        const idle = safe(() => this.bridge.ctx.isIdle());
+        if (idle === undefined) return this.json(res, 500, { error: "session context unavailable" });
+        if (idle) return this.json(res, 409, { error: "agent is idle" });
+        try {
+          this.bridge.ctx.abort();
+          this.json(res, 200, { ok: true });
+        } catch (err: any) {
+          this.json(res, 500, { error: String(err?.message ?? err) });
+        }
+        return;
+      }
+      case "/api/stop": {
+        if (req.method !== "POST") return this.notAllowed(res);
+        this.json(res, 200, { ok: true, stopping: true });
+        setTimeout(() => {
+          void this.stop();
+        }, 50);
+        return;
+      }
+      default:
+        this.json(res, 404, { error: "not found" });
+    }
+  }
+
+  private async handleMessage(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let body: any;
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch {
+      this.json(res, 400, { error: "invalid JSON body" });
+      return;
+    }
+    const text = typeof body?.text === "string" ? body.text : "";
+    const mode = body?.mode === "steer" ? "steer" : body?.mode === "followUp" ? "followUp" : "send";
+    if (!text.trim()) {
+      this.json(res, 400, { error: "text is required" });
+      return;
+    }
+    const { pi, ctx } = this.bridge;
+    if (mode === "send") {
+      const idle = safe(() => ctx.isIdle());
+      if (idle === false) {
+        this.json(res, 409, { error: "busy", hint: "use mode 'steer' or 'followUp'" });
+        return;
+      }
+    }
+    try {
+      pi.sendUserMessage(text, mode === "send" ? undefined : { deliverAs: mode });
+    } catch (err: any) {
+      this.json(res, 503, { error: `send failed: ${err?.message ?? err}` });
+      return;
+    }
+    try {
+      ctx.ui?.notify?.("[pi-remote] message sent from web", "info");
+    } catch {
+      /* non-TUI context */
+    }
+    this.json(res, 202, { ok: true, mode });
+  }
+
+  private checkAuth(req: IncomingMessage, url: URL): boolean {
+    const header = req.headers["authorization"];
+    const provided =
+      url.searchParams.get("t") ??
+      (typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : undefined) ??
+      (typeof req.headers["x-pi-remote-token"] === "string" ? req.headers["x-pi-remote-token"] : undefined);
+    if (!provided) return false;
+    const a = Buffer.from(String(provided));
+    const b = Buffer.from(this.info.token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  private addClient(res: ServerResponse): void {
+    if (this.clients.size >= MAX_CLIENTS) {
+      this.json(res, 429, { error: "too many clients" });
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "access-control-allow-origin": "*",
+    });
+    res.write("retry: 2000\n\n");
+    try {
+      res.write(`event: hello\ndata: ${JSON.stringify(this.snapshot())}\n\n`);
+    } catch {
+      /* ignore */
+    }
+    this.clients.add(res);
+    res.on("close", () => this.clients.delete(res));
+  }
+
+  private json(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": "*" });
+    res.end(JSON.stringify(body));
+  }
+
+  private notAllowed(res: ServerResponse): void {
+    res.writeHead(405, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "method not allowed" }));
+  }
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new Error("body too large");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}

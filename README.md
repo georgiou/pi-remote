@@ -1,0 +1,141 @@
+# pi-remote
+
+Live web view + full control for your current **pi** session. Watch your tmux session from a browser — on the same machine or anywhere on your Tailscale network — and send prompts, steer, or stop the agent from the web. The terminal keeps working normally the whole time; both clients see the same session.
+
+Built as a pi extension that runs **in-process**. The web server is **off by default** and only exists while you have started it, so the overhead when unused is zero.
+
+```
+tmux → pi TUI (unchanged, yours)
+         └─ pi-remote extension
+              └─ node:http server (only while running)
+                   ├─ GET  /              static web UI
+                   ├─ GET  /api/state     session snapshot (JSON)
+                   ├─ GET  /api/stream    SSE live event stream
+                   ├─ POST /api/message   send | steer | follow-up
+                   ├─ POST /api/abort     stop the current run
+                   └─ POST /api/stop      stop the web server
+```
+
+## Features
+
+- **Live mirror** — streaming assistant text + thinking, tool calls with args/results, model/thinking changes, compaction, session name
+- **Full control from the web** — send prompts, steer mid-run, queue follow-ups, abort the current run
+- **Both clients at once** — web input appears in the TUI as a normal user message (with a "web" badge in the web view; the TUI shows a "message sent from web" notification)
+- **Auth** — random per-start token; the URL is printed in the TUI (notification + status bar). All API routes require it.
+- **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
+- **Start/stop at will** — `/web` in the TUI; `--web` flag; auto-stops on exit; survives `/new`, `/resume`, `/fork`
+- **Minimal overhead** — zero runtime dependencies (Node builtins only); no server, no timers, no event forwarding when no browser is connected
+- **Session-switch safe** — the server rebinds to the new session on `/resume` etc.; open browser tabs get a `session_changed` event and re-render
+
+## Install
+
+Local path (development):
+
+```bash
+pi install /path/to/pi-remote
+```
+
+Git:
+
+```bash
+pi install git:github.com/<you>/pi-remote@v0.1.0
+```
+
+Quick test without installing:
+
+```bash
+pi -e ./extensions/pi-remote.ts
+```
+
+Verify with the smoke tests (no pi session or LLM needed):
+
+```bash
+npm install && npx jiti test/smoke.ts
+```
+
+## Usage
+
+In any pi TUI session (e.g. inside tmux):
+
+| Command | Effect |
+|---|---|
+| `/web` | Start the web view (or show status if already running). Prints the URL + token and keeps it in the status bar. |
+| `/web stop` | Stop the web view. |
+| `/web restart` | Restart with a fresh token. |
+| `/web url` | Print the URL + token again. |
+| `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
+| `/web bind <addr>` | (Re)start bound to `<addr>`: an IP, `0.0.0.0`, or `tailscale`. |
+
+CLI flags (auto-start on session start):
+
+```bash
+pi --web                                # start on boot, default 127.0.0.1:4173
+pi --web --web-port 4174                # custom port
+pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detected)
+```
+
+### Tailscale access
+
+```bash
+pi --web --web-bind tailscale
+```
+
+pi-remote finds your Tailscale IP (CGNAT `100.64.0.0/10`) and binds **only** to that interface. Open `http://<tailscale-ip>:4173/?t=<token>` from any device on your tailnet.
+
+With `--web-bind 0.0.0.0` (all interfaces) it additionally prints the Tailscale URL alongside the localhost one. Prefer `tailscale` over `0.0.0.0` — it avoids exposing the port on your LAN.
+
+### Config files
+
+Two optional files, using pi's standard config locations (same convention as the bundled `sandbox` extension). **Project overrides global, per key**; command args and CLI flags override both:
+
+| Scope | Path | Notes |
+|---|---|---|
+| Global | `~/.pi/agent/extensions/pi-remote.json` | Recommended for `token` |
+| Project | `<project>/.pi/pi-remote.json` | Only read when the project is **trusted** |
+
+```json
+{
+  "port": 4173,
+  "bind": "tailscale",
+  "token": "a-fixed-token-min-8-chars"
+}
+```
+
+A **fixed token** is convenient for phone access — the same URL works across restarts instead of copying a new one each time. Keep it in the **global** file: a project config may be committed to a repo, and with a Tailscale/`0.0.0.0` bind a committed token is a shared secret.
+
+## Security model
+
+- Default bind is `127.0.0.1` — only local processes can reach it; the token protects against other local users/processes.
+- Over Tailscale, access is protected by Tailscale ACLs **plus** the token. Treat the token like a password: anyone with it has full control of the agent (it can run tools, e.g. bash).
+- Tokens are compared in constant time; the static page is public but contains no session data — every data route requires the token.
+- Max 5 concurrent browser clients; SSE pings every 20 s; image payloads are stripped from the wire.
+
+## Overhead
+
+| State | Cost |
+|---|---|
+| Not started (default) | Nothing. The extension only registers a command, flags, and event handlers that no-op. |
+| Running, no browser open | One idle `node:http` server (~few MB RSS, ~0 CPU). Event forwarding is skipped entirely when no client is connected. |
+| Browser open | Small per-token SSE frames (deltas only, no re-sending history); one snapshot on connect/reconnect. |
+
+## How it works
+
+- The extension snapshots the session via `ctx.sessionManager.getBranch()` on connect, then forwards normalized events (`message_start/update/end`, `tool_execution_*`, `agent_*`, `model_select`, `session_*`, …) over SSE.
+- Web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` — the same path as terminal input, so both clients share one session and pi's normal queueing semantics.
+- Module-level state keeps the server alive across session replacement; on `session_start` (reason `new`/`resume`/`fork`/`reload`) the server rebinds to the new session and pushes a `session_changed` event. On quit (`session_shutdown`) it stops.
+
+## Docs
+
+- [`docs/DESIGN.md`](docs/DESIGN.md) — architecture, lifecycle, wire protocol & API spec, design decisions
+- [`docs/PLAN.md`](docs/PLAN.md) — current status, backlog, non-goals
+- [`AGENTS.md`](AGENTS.md) — working rules for AI agents (test constraints, hard limits, definition of done)
+
+## Project layout
+
+```
+extensions/pi-remote.ts   extension entry: commands, flags, lifecycle, event bridge
+extensions/server.ts      HTTP + SSE server, auth, snapshot, tailscale detection
+web/index.html            single-page UI (no CDN, no build step)
+test/smoke.ts             node-level smoke tests (fake bridge, real HTTP)
+docs/                     design + plan
+```

@@ -1,0 +1,20 @@
+{
+  "name": "pi-remote",
+  "version": "0.1.0",
+  "description": "Live web view + full control for your current pi session. In-process extension, zero runtime dependencies.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./extensions/pi-remote.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "jiti": "^2.6.0"
+  }
+}

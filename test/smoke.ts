@@ -1,0 +1,292 @@
+/**
+ * pi-remote smoke test — exercises the server module with a fake session bridge.
+ *
+ * Run from the repo root:
+ *   npm install            # installs jiti (dev dep)
+ *   npx jiti test/smoke.ts
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RemoteServer, detectTailscaleIp, loadConfig, readConfigFile, sanitizeMessage } from "../extensions/server.ts";
+
+const BASE_PORT = 45123;
+
+// ------------------------------------------------------------------ fakes
+
+function makeBridge() {
+  const calls: any = { send: [] as any[], aborts: 0, notified: [] as string[] };
+  let idle = true;
+  const entries = [
+    {
+      type: "message",
+      id: "e1",
+      parentId: null,
+      timestamp: "2026-08-20T10:00:00.000Z",
+      message: { role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 },
+    },
+    {
+      type: "message",
+      id: "e2",
+      parentId: "e1",
+      timestamp: "2026-08-20T10:00:01.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "hi there" },
+          { type: "image", source: { mediaType: "image/png", data: "x".repeat(100000) } },
+        ],
+        timestamp: 2,
+      },
+    },
+    {
+      type: "compaction",
+      id: "e3",
+      parentId: "e2",
+      timestamp: "2026-08-20T10:05:00.000Z",
+      summary: "did stuff",
+      tokensBefore: 12345,
+    },
+    { type: "label", id: "e4", parentId: "e3", timestamp: "t", targetId: "e1", label: "x" },
+  ];
+  const bridge: any = {
+    pi: {
+      getSessionName: () => "test-session",
+      sendUserMessage: (text: string, opts?: any) => calls.send.push({ text, opts }),
+    },
+    ctx: {
+      cwd: "/tmp/proj",
+      model: { provider: "anthropic", id: "claude-test" },
+      thinkingLevel: "off",
+      isIdle: () => idle,
+      abort: () => {
+        calls.aborts++;
+      },
+      getContextUsage: () => ({ tokens: 1000 }),
+      ui: { notify: (msg: string) => calls.notified.push(msg) },
+      sessionManager: {
+        getSessionId: () => "sid-123",
+        getSessionFile: () => "/tmp/sessions/sid-123.jsonl",
+        getBranch: () => entries,
+      },
+    },
+  };
+  return { bridge, calls, setIdle: (v: boolean) => (idle = v) };
+}
+
+// ------------------------------------------------------------------- http
+
+async function req(
+  base: string,
+  path: string,
+  opts: { method?: string; token?: string; body?: any; raw?: boolean } = {},
+): Promise<{ status: number; body: any; headers: any }> {
+  const url =
+    opts.token !== undefined
+      ? `${base}${path}${path.includes("?") ? "&" : "?"}t=${encodeURIComponent(opts.token)}`
+      : base + path;
+  const res = await fetch(url, {
+    method: opts.method ?? "GET",
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    headers: { "content-type": "application/json" },
+  });
+  const text = await res.text();
+  return { status: res.status, body: opts.raw ? text : tryJson(text), headers: res.headers };
+}
+
+function tryJson(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Stateful SSE frame reader: call nextFrame() repeatedly on one stream.
+ * Buffers partial/coalesced chunks across calls; skips frames without data (retry, pings).
+ */
+function sseFrames(res: Response) {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  return async function nextFrame(): Promise<{ event: string; data: any }> {
+    for (;;) {
+      const idx = buf.indexOf("\n\n");
+      if (idx !== -1) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let event = "message";
+        let data: any = undefined;
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event: ")) event = line.slice(7);
+          else if (line.startsWith("data: ")) data = JSON.parse(line.slice(6));
+        }
+        if (data !== undefined) return { event, data };
+        continue; // control frame (retry / ping comment) — keep going
+      }
+      const { value, done } = await reader.read();
+      if (done) throw new Error("SSE stream closed before frame");
+      buf += decoder.decode(value, { stream: true });
+    }
+  };
+}
+
+// -------------------------------------------------------------------- main
+
+const watchdog = setTimeout(() => {
+  console.error("FAIL: watchdog timeout — a test hung");
+  process.exit(1);
+}, 30_000);
+
+async function main() {
+  // --- unit: sanitizeMessage strips bulky images
+  const s = sanitizeMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "ok" }, { type: "image", source: { mediaType: "image/png", data: "big" } }],
+  }) as any;
+  assert.equal(s.content[1].placeholder, true);
+  assert.equal(s.content[1].data, undefined);
+
+  // --- unit: tailscale detector returns undefined or a CGNAT ip
+  const ts = detectTailscaleIp();
+  assert.equal(ts === undefined || /^100\.(6[4-9]|7\d|8\d|9[0-6])\./.test(ts), true);
+
+  // --- unit: loadConfig (pi-convention paths, project overrides global)
+  const tmp = mkdtempSync(join(tmpdir(), "pi-remote-cfg-"));
+  const globalCfg = join(tmp, "global.json");
+  const projectCfg = join(tmp, "project.json");
+  writeFileSync(globalCfg, JSON.stringify({ port: 4173, bind: "127.0.0.1", token: "globaltoken1" }));
+  // no project file → global values
+  assert.deepEqual(loadConfig({ global: globalCfg }), { port: 4173, bind: "127.0.0.1", token: "globaltoken1" });
+  // project overrides per-key, global fills the rest
+  writeFileSync(projectCfg, JSON.stringify({ bind: "tailscale" }));
+  assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
+    port: 4173, bind: "tailscale", token: "globaltoken1",
+  });
+  // malformed project file → warned, ignored, global survives
+  writeFileSync(projectCfg, "{ not json");
+  assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
+    port: 4173, bind: "127.0.0.1", token: "globaltoken1",
+  });
+  // no files at all → empty
+  assert.deepEqual(loadConfig({}), {});
+  assert.deepEqual(loadConfig({ global: join(tmp, "missing.json") }), {});
+
+  // --- unit: readConfigFile (missing / valid / malformed)
+  const missing = readConfigFile(join(tmp, "nope.json"));
+  assert.deepEqual(missing, { value: {}, missing: true });
+  writeFileSync(globalCfg, JSON.stringify({ port: 4242 }));
+  assert.deepEqual(readConfigFile(globalCfg), { value: { port: 4242 }, missing: false });
+  writeFileSync(globalCfg, "[[[");
+  const bad = readConfigFile(globalCfg);
+  assert.equal(bad.missing, false);
+  assert.ok(bad.error);
+  assert.deepEqual(bad.value, {});
+
+  // --- server lifecycle
+  const { bridge, calls, setIdle } = makeBridge();
+  const server = new RemoteServer(bridge, { port: BASE_PORT, bind: "127.0.0.1" });
+  const info = await server.start();
+  assert.ok(server.isRunning);
+  assert.ok(info.token.length >= 16, "random token should be long");
+  const base = `http://127.0.0.1:${info.port}`;
+  const T = info.token;
+
+  // static page
+  const home = await req(base, "/", { token: T, raw: true });
+  assert.equal(home.status, 200);
+  assert.match(home.body as string, /pi-remote/);
+
+  // auth (missing token and wrong token both rejected)
+  assert.equal((await req(base, "/api/state", {})).status, 401);
+  assert.equal((await req(base, "/api/state", { token: "WRONGTOKEN123" })).status, 401);
+  const state = await req(base, "/api/state", { token: T });
+  assert.equal(state.status, 200);
+  assert.equal(state.body.sessionName, "test-session");
+  assert.equal(state.body.model, "anthropic/claude-test");
+  assert.equal(state.body.entries.length, 3, "labels filtered out");
+  const assistantEntry = state.body.entries[1];
+  assert.equal(assistantEntry.message.content[1].placeholder, true, "images stripped in snapshot");
+
+  // 404 / 405
+  assert.equal((await req(base, "/nope", { token: T })).status, 404);
+  assert.equal((await req(base, "/api/message", { token: T })).status, 405);
+
+  // SSE: hello frame carries snapshot
+  const streamRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
+  assert.equal(streamRes.status, 200);
+  assert.match(streamRes.headers.get("content-type")!, /text\/event-stream/);
+  const next = sseFrames(streamRes);
+  const hello = await next();
+  assert.equal(hello.event, "hello");
+  assert.equal(hello.data.sessionId, "sid-123");
+
+  // SSE: forwarded events (may be coalesced into one chunk — reader must handle both)
+  server.forward({ type: "agent", phase: "start" });
+  server.forward({ type: "tool_start", toolCallId: "t1", toolName: "bash", args: { command: "ls" } });
+  const f2 = await next();
+  assert.equal(f2.event, "msg");
+  assert.deepEqual(f2.data, { type: "agent", phase: "start" });
+  const f3 = await next();
+  assert.equal(f3.data.type, "tool_start");
+
+  // message send (idle)
+  const m1 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "from web" } });
+  assert.equal(m1.status, 202);
+  assert.equal(calls.send.length, 1);
+  assert.deepEqual(calls.send[0], { text: "from web", opts: undefined });
+  assert.ok(calls.notified.some((n: string) => n.includes("web")));
+
+  // busy -> send rejected, steer accepted
+  setIdle(false);
+  const m2 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "again" } });
+  assert.equal(m2.status, 409);
+  const m3 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "steer me", mode: "steer" } });
+  assert.equal(m3.status, 202);
+  assert.deepEqual(calls.send[1].opts, { deliverAs: "steer" });
+  const m4 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "later", mode: "followUp" } });
+  assert.equal(m4.status, 202);
+  assert.deepEqual(calls.send[2].opts, { deliverAs: "followUp" });
+
+  // bad input
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "  " } })).status, 400);
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: "not json" })).status, 400);
+
+  // abort
+  const a1 = await req(base, "/api/abort", { method: "POST", token: T });
+  assert.equal(a1.status, 200);
+  assert.equal(calls.aborts, 1);
+  setIdle(true);
+  assert.equal((await req(base, "/api/abort", { method: "POST", token: T })).status, 409);
+
+  // rebind (session replacement)
+  const { bridge: bridge2 } = makeBridge();
+  server.rebind(bridge2);
+  const state2 = await req(base, "/api/state", { token: T });
+  assert.equal(state2.status, 200);
+
+  // fixed-token option
+  const s2 = new RemoteServer(bridge2, { port: BASE_PORT + 50, bind: "127.0.0.1", token: "fixedtoken123" });
+  const info2 = await s2.start();
+  assert.equal(info2.token, "fixedtoken123");
+  assert.equal((await req(`http://127.0.0.1:${info2.port}`, "/api/state", { token: "fixedtoken123" })).status, 200);
+  assert.equal((await req(`http://127.0.0.1:${info2.port}`, "/api/state", { token: "nope-nope-1" })).status, 401);
+  await s2.stop();
+  assert.equal(s2.isRunning, false);
+
+  // stop via API
+  const stopRes = await req(base, "/api/stop", { method: "POST", token: T });
+  assert.equal(stopRes.status, 200);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(server.isRunning, false, "server stopped via /api/stop");
+
+  clearTimeout(watchdog);
+  console.log("ok — all pi-remote smoke tests passed");
+}
+
+main().catch((err) => {
+  console.error("FAIL:", err);
+  process.exit(1);
+});

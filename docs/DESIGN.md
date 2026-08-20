@@ -1,0 +1,190 @@
+# pi-remote — Design
+
+Status: implemented (v0.1.0). Companion to `AGENTS.md` (working rules) and `docs/PLAN.md` (roadmap).
+
+## 1. Problem & requirements
+
+See the current pi session **and** control it from a browser, while the terminal (normally a tmux session) keeps working normally.
+
+| Requirement | Resolution |
+|---|---|
+| Some form of authentication | Per-start random token (or fixed via config), required on all data routes, constant-time compare |
+| Use web **and** terminal together | One session, two clients. Web input via `pi.sendUserMessage()` — the same queue as terminal input (send / steer / follow-up / abort) |
+| Start/stop at will, default off | Server object only exists between `/web` (or `--web`) and stop/quit. Zero overhead when off |
+| Minimal performance/memory overhead | In-process, zero runtime deps, no timers/forwards when no browser is connected, delta-only streaming |
+| Access via Tailscale | `--web-bind tailscale` auto-detects the 100.64.0.0/10 IP and binds only to it |
+| Scope decisions (user-confirmed) | Full web control · current session only · installable pi package · fixed default port 4173 |
+
+## 2. Architecture overview
+
+```
+tmux → pi TUI process
+         │
+         ├─ pi TUI (unchanged, primary client)
+         │
+         └─ pi-remote extension (in-process)
+              │  module level:  server: RemoteServer | null     ← survives session replacement
+              │  per instance:  event subscriptions, pi/ctx     ← re-created on rebind
+              │
+              └─ node:http server (loopback or tailscale IP)
+                   ├─ GET  /              static UI (open, no data)
+                   ├─ GET  /api/state     snapshot JSON          (auth)
+                   ├─ GET  /api/stream    SSE: hello + events    (auth)
+                   ├─ POST /api/message   {text, mode}           (auth)
+                   ├─ POST /api/abort                                 (auth)
+                   └─ POST /api/stop                                  (auth)
+```
+
+### Why an in-process extension (and not the alternatives)
+
+| Option | Verdict |
+|---|---|
+| **In-process extension** (chosen) | Real-time events at the source; native input path (`sendUserMessage`) with steer/followUp semantics; TUI untouched; zero cost when off |
+| Tail `~/.pi/agent/sessions/*.jsonl` | No input path; real-time limited by file appends; session-switch semantics fiddly |
+| tmux `pipe-pane` + xterm.js | Pixel-perfect mirror, but input = raw keystrokes (no steer/followUp/stop), couples to tmux |
+| `pi --mode rpc` bridge | RPC is a separate process/mode — cannot share the user's live TUI session |
+
+### Key API facts (verified against pi 0.84.2 sources)
+
+- `pi.on()` returns `void`; pi manages handler rebinding across session replacement (docs §"Session replacement lifecycle").
+- `pi.sendUserMessage(content, { deliverAs: "steer" | "followUp" })` sends a real user message; throws if streaming without `deliverAs`.
+- The `input` event fires for web-originated messages too, with `source: "extension"` — used to badge message origin.
+- `ctx.sessionManager.getBranch()` returns the full current-branch entry list (compaction entries included, nothing deleted by compaction).
+- `AssistantMessageEvent` stream events carry a `partial` (full message so far) that grows per token — stripped on the wire (see §6.4).
+
+## 3. Components
+
+### 3.1 `extensions/pi-remote.ts` (entry)
+
+- Registers `/web` command (`start|stop|restart|url|config|bind <addr>`; `config` is a read-only provenance display — by pi convention, config files are edited by hand, cf. the bundled `sandbox` extension's `/sandbox`), plus `--web` / `--web-port` / `--web-bind` flags.
+- `session_start`: if a server is running → `rebind` to the new `{pi, ctx}` and push `session_changed` + fresh snapshot; else auto-start if `--web`.
+- `session_shutdown`: stop only on `quit` (replacement flows rebind instead).
+- Subscribes ~15 session/agent/tool events and forwards **normalized** wire events via `server.forward()` (no-op when no client is connected).
+- Generation counter (`myGeneration === generation`) discards events from stale instances after rebind.
+- `note()` wraps every `ctx.ui.*` call — `ctx.ui` may be absent in print/json modes.
+
+### 3.2 `extensions/server.ts` (`RemoteServer`)
+
+- `start()`: binds `listen(port, bind)` with fallback `port..port+10` on `EADDRINUSE`; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
+- `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}`.
+- `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
+- `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
+- `detectTailscaleIp()`: scans `os.networkInterfaces()` for CGNAT `100.64.0.0/10` (octets 100.64–127.x) — pure Node, no shell-outs.
+- Caps concurrent SSE clients at 5 (429 beyond).
+
+### 3.3 `web/index.html` (UI)
+
+Single file, no CDN, no framework.
+
+- Token: URL `?t=` → `sessionStorage`; overlay form when missing or after 401 (token changes on restart).
+- `EventSource` with `retry: 2000`; on `hello` → full re-render; manual reconnect on error (distinguishes 401 → token overlay vs transient → backoff).
+- Transcript: user bubbles (source badge: terminal/web), assistant blocks (collapsible live **thinking** + markdown text), tool `<details>` (args + result, error styling), compaction dividers.
+- Streaming: `text_delta`/`thinking_delta` appended to buffers, flushed via `requestAnimationFrame`; finalized as markdown on `message_end`.
+- Composer: Enter = send (idle) or **steer** (busy), Follow-up button (busy), Stop (abort), Stop-server button.
+- Markdown: minimal DOM-building renderer (fenced code, inline code, bold/italic, links, headings, lists, blockquotes, hr). **No `innerHTML` on content** — safe against tool-output-injected markup.
+
+## 4. Lifecycle
+
+```
+        /web  |  --web                 /web stop | quit
+  OFF ─────────────────────► RUNNING ─────────────────────► OFF
+   ▲                          │  ▲
+   └──────────────────────────┘  │  (server object persists at module level)
+        session replacement (/new, /resume, /fork, /reload):
+        session_shutdown(old) → factory re-run → session_start(new)
+        → server.rebind({pi, ctx}) → forward session_changed + snapshot
+```
+
+- **Start** is idempotent (`/web` while running → status only); `restart` always mints a fresh token.
+- **Rebind** is the critical path: the HTTP server never restarts, so open browser tabs keep their SSE connection; they receive `session_changed` with a full snapshot and re-render.
+- **Stop paths**: `/web stop`, `POST /api/stop`, process quit (`session_shutdown reason=quit`). Session replacement deliberately does *not* stop the server.
+
+## 5. Wire protocol
+
+### 5.1 `GET /api/state` (and `hello` SSE frame) — snapshot
+
+```jsonc
+{
+  "sessionId": "…", "sessionFile": "…" | null, "sessionName": "…" | null,
+  "cwd": "/abs/path",
+  "model": "provider/modelId" | null,     // custom providers may have URL-style ids
+  "thinkingLevel": "off|minimal|low|medium|high|xhigh|max" | null,
+  "busy": false,                           // !ctx.isIdle()
+  "usage": { "tokens": 0, "contextWindow": 0, "percent": 0 } | null,
+  "entries": [
+    { "kind": "message",    "id": "…", "timestamp": "…", "message": AgentMessage },
+    { "kind": "compaction", "id": "…", "timestamp": "…", "summary": "…", "tokensBefore": 0 },
+    { "kind": "custom",     "id": "…", "timestamp": "…", "content": "…" }
+  ]
+}
+```
+
+`AgentMessage.content` image items are replaced by `{ "type": "image", "mediaType": "…", "placeholder": true }`.
+
+### 5.2 SSE (`GET /api/stream`)
+
+Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `data: <wire event>`; `: ping` comment every 20 s. Wire events:
+
+| `type` | Fields | Source event |
+|---|---|---|
+| `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only) | `message_start` |
+| `message_delta` | `event: { type: "text_delta"\|"thinking_delta", delta }` | `message_update` (delta-bearing only) |
+| `message_end` | `message` (sanitized) | `message_end` |
+| `tool_start` | `toolCallId`, `toolName`, `args` | `tool_execution_start` |
+| `tool_update` | `toolCallId`, `partialResult` | `tool_execution_update` (client ignores — results arrive as toolResult messages) |
+| `tool_end` | `toolCallId`, `isError` | `tool_execution_end` |
+| `agent` | `phase: start\|end\|settled`, `busy?` (settled) | `agent_start/end/settled` |
+| `turn` | `phase: start\|end`, `index` | `turn_start/end` |
+| `model` | `model`, `thinkingLevel` | `model_select` |
+| `thinking` | `level` | `thinking_level_select` |
+| `session_name` | `name` | `session_info_changed` |
+| `compact` | `reason` | `session_compact` |
+| `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
+| `session_changed` | `reason`, `snapshot` | extension (on rebind) |
+
+Client rule: on `hello` or `session_changed` → full re-render; deltas only make sense against a rendered streaming assistant block.
+
+### 5.3 HTTP API
+
+| Route | Auth | Success | Errors |
+|---|---|---|---|
+| `GET /` | no | 200 HTML | — |
+| `GET /api/state` | yes | 200 snapshot | 401 |
+| `GET /api/stream` | yes | 200 SSE | 401, 429 (>5 clients) |
+| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy), 503 (send failed, e.g. stale session during replacement) |
+| `POST /api/abort` | yes | 200 | 409 (idle), 500 |
+| `POST /api/stop` | yes | 200 (server stops ~50 ms later) | 401 |
+
+Non-matching: 404; wrong method: 405.
+
+## 6. Design decisions & rationale
+
+1. **SSE over WebSocket.** Server→client is 95% of the traffic; the only client→server needs are small POSTs. SSE needs zero deps, gets browser auto-reconnect (`retry:`), and plays well with proxies.
+2. **Delta-only streaming.** `message_update` carries a growing `partial` snapshot — forwarding it whole would make long responses O(n²) on the wire. Only `{type, delta}` is forwarded; reconnects re-snapshot, so nothing is lost.
+3. **Module-level server + rebind.** pi re-runs the extension factory on every session replacement, and `pi.on()` offers no unsubscribe. Keeping the server at module level means `/resume` etc. don't drop browser connections; the generation counter prevents stale-instance events.
+4. **Snapshot from `getBranch()`, not `buildContextEntries()`.** The web view shows the *whole* transcript (including pre-compaction messages with compaction dividers), not just what the LLM currently sees.
+5. **Token = capability.** Full agent control (it can run bash) travels with the token, so: loopback default, random per start, constant-time compare, and Tailscale binding as the remote-access mode (tailnet ACLs + token). A fixed token is supported via config for phone ergonomics — documented as a deliberate trade-off.
+6. **Config in pi's standard paths, project override per key, trust-gated.** Same convention as the bundled `sandbox` extension: global `~/.pi/agent/extensions/pi-remote.json` (`getAgentDir()`), project `<cwd>/.pi/pi-remote.json` (`CONFIG_DIR_NAME`), project wins per-key, CLI flags / command args win over both. The project file is only read when `ctx.isProjectTrusted()` — an untrusted project can't steer where the server binds or what token it uses. The pure merge lives in `server.ts` (`loadConfig`); path resolution + trust check live in the extension (`configPaths`), keeping `server.ts` free of pi imports.
+6. **Tailscale detection in pure Node** (CGNAT scan) instead of shelling out to `ip`/`tailscale` — works on Linux/macOS identically, no dependency on the tailscale CLI.
+7. **`note()`-guarded UI calls.** The extension loads in print/json modes where `ctx.ui` may be absent; any throw there must not break the host session.
+8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
+9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful.
+10. **Client-side markdown is DOM-built.** Tool output is untrusted (can contain attacker text); building nodes with `textContent`/`createElement` avoids XSS without a sanitizer dependency.
+
+## 7. Known limitations (v0.1.0)
+
+- No image rendering on the web (stripped, placeholder only); no image *upload* from the composer.
+- Model name for URL-style custom providers is long and untruncated in the header.
+- `tool_update` streaming output is not shown live (final result is).
+- One session only (explicit scope decision); no session picker.
+- Browser rendering verified only via syntax check + protocol-level curl (no real browser in dev sandbox yet).
+- No HTTPS — Tailscale traffic is unencrypted on the wire; fine for tailnets, noted in README.
+- Composer has no slash-command awareness: `sendUserMessage()` is called without `expandPromptTemplates`, so `/cmd` typed in the web composer is sent as a literal user message, never dispatched as an extension command. (Likely intentional — revisit if users expect `/commands` from the web.)
+
+## 8. Performance budget
+
+| State | Cost |
+|---|---|
+| Off (default) | Registration of 1 command + 3 flags + ~15 no-op event subscriptions. No sockets, timers, or files touched. |
+| On, 0 browsers | One idle `node:http` server (~a few MB RSS, ~0 CPU). `forward()` early-returns before JSON serialization. |
+| On, N≤5 browsers | 20 s ping writes; per-token SSE frames ~10–50 B; one snapshot per connect/reconnect (O(transcript size)); snapshot images stripped |

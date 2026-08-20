@@ -1,0 +1,59 @@
+# AGENTS.md
+
+Guidance for AI agents (and humans) working in this repository.
+
+## What this is
+
+`pi-remote` is a pi extension package: a live web view + full control (send / steer / follow-up / abort) for the *current* pi session. An in-process Node HTTP+SSE server, started on demand, mirrors the session to a browser. Read `docs/DESIGN.md` for architecture and `docs/PLAN.md` for status/roadmap before making changes.
+
+- pi version in dev: **0.84.2** (global install at `~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent`; docs under its `docs/`, examples under `examples/extensions/`)
+- Node: v22. TypeScript runs via **jiti** (no build step, no type-check step).
+
+## Hard constraints (do not violate without explicit user approval)
+
+1. **Zero runtime dependencies.** `node:*` builtins only. `jiti` is a devDependency for tests. Do not add npm runtime deps (no `ws`, no `express`) — SSE + `node:http` are deliberate.
+2. **Never run pi model calls in tests.** The local LLM engine (llama-server, Qwen3.8-27B) has **only 2 slots**; concurrent/continuous pi prompts queue and look like deadlocks (~14s for trivial prompts under contention). Test without the model:
+   - `npx jiti test/smoke.ts` — node-level, fake bridge, real HTTP. **Run this on any change to `extensions/` or `test/`.**
+   - `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension commands are dispatched by `session.prompt()` **before** the LLM, so this exercises real pi with zero model traffic.
+   - tmux TUI E2E (pattern used for verification):
+     ```bash
+     tmux new-session -d -s piw -x 200 -y 50 "cd $PWD && pi -e $PWD/extensions/pi-remote.ts"
+     sleep 8; tmux send-keys -t piw "/web" Enter; sleep 2
+     # poll: ss -tln | grep :<port>, curl /api/state with the config token
+     tmux send-keys -t piw "/web stop" Enter; tmux kill-session -t piw
+     ```
+   - A temporary **global** config with a fixed token makes this scriptable: `mkdir -p ~/.pi/agent/extensions && echo '{"port":45999,"bind":"127.0.0.1","token":"testfixedtoken123"}' > ~/.pi/agent/extensions/pi-remote.json` (delete afterwards). Project config lives at `<cwd>/.pi/pi-remote.json` and is only read for trusted projects — see `loadConfig`/`configPaths` in the source.
+3. **Security defaults are load-bearing.** Loopback-only bind by default; token required on every data route; constant-time compare; images stripped from the wire. Do not weaken any of these.
+4. **Wire protocol is a two-sided contract.** Every event emitted in `extensions/pi-remote.ts` (normalizers + special-cased `input`/`message_start`) must have a handler in `web/index.html` (`onMsg`), and both sides share the shapes in `docs/DESIGN.md` §5. Update both files and the doc together.
+
+## Repository layout
+
+```
+extensions/pi-remote.ts   extension entry: /web command, --web flags, lifecycle, event bridge
+extensions/server.ts      RemoteServer class: HTTP+SSE, auth, snapshot, Tailscale detect
+web/index.html            single-page UI (vanilla JS, no CDN, no build step)
+test/smoke.ts             smoke tests (jiti) — run with: npx jiti test/smoke.ts
+docs/DESIGN.md            architecture, wire protocol, API spec
+docs/PLAN.md              status + roadmap
+```
+
+## pi extension lifecycle gotchas (learned the hard way — see DESIGN.md §6)
+
+- `pi.on()` returns `void` — no unsubscribe. pi discards/rebinds handlers on session replacement.
+- On `/new`, `/resume`, `/fork`, `/reload`: old instance gets `session_shutdown`, the factory **re-runs**, new instance gets `session_start`. The long-lived server object lives at **module level** and is re-bound via `server.rebind({pi, ctx})` in `session_start`; a **generation counter** guards against stale instances.
+- Never start background resources in the factory (it can run in invocations that never start a session).
+- `ctx.*` from a previous instance is stale after replacement and may throw — only touch the current instance's `pi`/`ctx`.
+- All `ctx.ui.*` calls must be try/caught: in print/json modes `ctx.ui` may be absent (the `note()` helper exists for this).
+
+## Conventions
+
+- Keep `web/index.html` a single self-contained file (no external assets, no framework). The markdown renderer is intentionally minimal and DOM-safe (no `innerHTML` on content) — keep it that way.
+- Prefer small, targeted edits; the files are small by design.
+- When in doubt about pi APIs, read the installed pi docs/types first:
+  `~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent/docs/{extensions,sdk,session-format}.md` and `dist/core/extensions/types.d.ts`.
+
+## Definition of done for a change
+
+1. `npx jiti test/smoke.ts` passes.
+2. If the extension lifecycle or wire protocol changed: tmux TUI E2E above (start → verify → stop), and `node --check` on the extracted web JS (`python3 -c` extract + `node --check`, or eyeball it).
+3. Docs updated if behavior/protocol changed (README, DESIGN.md §5–6, PLAN.md status).

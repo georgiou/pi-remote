@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pi-remote</title>
+<style>
+:root {
+  --bg: #0e1116; --panel: #151a22; --border: #232b37;
+  --text: #d7dde6; --dim: #7d8896; --accent: #6aa6ff;
+  --ok: #7ee0a3; --err: #ff7b72; --tool: #c9a6ff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
+#header { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+#header .title { font-weight: 600; }
+#meta { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
+#status-dot.busy { background: var(--ok); animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+#transcript { flex: 1 1 auto; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.msg { max-width: 900px; width: 100%; margin: 0 auto; }
+.msg .label { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; margin-bottom: 2px; display: flex; gap: 8px; align-items: center; }
+.msg .label .badge { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 10px; text-transform: none; letter-spacing: 0; }
+.msg.user .body { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; white-space: pre-wrap; word-break: break-word; }
+.msg.assistant .body { border-left: 2px solid var(--accent); padding-left: 10px; }
+.msg .body p { margin: 4px 0; }
+.msg .body h1, .msg .body h2, .msg .body h3, .msg .body h4 { margin: 8px 0 4px; font-size: 1em; }
+.msg .body ul { margin: 4px 0; padding-left: 20px; }
+details.thinking { color: var(--dim); font-size: 12.5px; margin: 2px 0; }
+details.thinking summary { cursor: pointer; user-select: none; }
+details.thinking pre { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; background: var(--bg); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
+details.tool { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-family: var(--mono); font-size: 12.5px; }
+details.tool summary { cursor: pointer; color: var(--tool); list-style: none; }
+details.tool summary::before { content: "▸ "; }
+details.tool[open] summary::before { content: "▾ "; }
+details.tool.error summary { color: var(--err); }
+details.tool .args, details.tool .result { white-space: pre-wrap; word-break: break-word; color: var(--dim); margin-top: 4px; max-height: 300px; overflow-y: auto; }
+details.tool .result .head { color: var(--text); }
+.compaction { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0; }
+pre.code { background: #0a0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; }
+code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-family: var(--mono); font-size: .92em; }
+.streaming-cursor::after { content: "▍"; animation: pulse 1s infinite; color: var(--accent); }
+#composer { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
+#composer .row { max-width: 900px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+#input { flex: 1; resize: none; min-height: 38px; max-height: 200px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font: inherit; }
+#input:focus { outline: none; border-color: var(--accent); }
+#input:disabled { opacity: .5; }
+button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #0b1020; font-weight: 600; }
+button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
+#toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
+#toast.show { opacity: 1; }
+#overlay { position: fixed; inset: 0; background: rgba(10, 12, 16, .92); display: flex; align-items: center; justify-content: center; z-index: 10; }
+#overlay .box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 22px; width: min(440px, 90vw); }
+#overlay input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-family: var(--mono); }
+#overlay .hint { color: var(--dim); font-size: 12px; margin-top: 10px; }
+#overlay .hint code { font-family: var(--mono); color: var(--text); }
+</style>
+</head>
+<body>
+<header id="header">
+  <div id="status-dot" title="agent status"></div>
+  <span class="title">pi-remote</span>
+  <span id="meta">connecting…</span>
+  <span style="flex:1"></span>
+  <button id="btn-stop" class="danger" title="Stop the web server (you will be disconnected)">stop server</button>
+</header>
+<div id="transcript"></div>
+<div id="composer">
+  <div class="row">
+    <textarea id="input" placeholder="Send a message… (Enter to send, Shift+Enter for newline)"></textarea>
+    <button id="btn-send" class="primary">Send</button>
+    <button id="btn-queue" title="Queue until the agent finishes">Follow-up</button>
+    <button id="btn-abort" title="Abort the current run">Stop</button>
+  </div>
+</div>
+<div id="toast"></div>
+<div id="overlay" hidden>
+  <div class="box">
+    <h3 style="margin:0 0 10px">pi-remote</h3>
+    <input id="token-input" type="password" placeholder="token (from /web in the terminal)" autocomplete="off" spellcheck="false">
+    <div class="hint">Start the web view in the terminal with <code>/web</code> — the printed URL contains your token.</div>
+    <button id="token-go" style="margin-top:12px;width:100%">Connect</button>
+  </div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const transcript = $("transcript"), inputEl = $("input");
+const btnSend = $("btn-send"), btnQueue = $("btn-queue"), btnAbort = $("btn-abort"), btnStop = $("btn-stop");
+
+let token = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("pir-token") || "";
+let busy = false, stopped = false;
+let es = null, reconnectTimer = null;
+let streamEl = null, streamThinkEl = null, streamThinkBox = null, streamTextBuf = "", streamThinkBuf = "", streamDirty = false;
+const toolBlocks = new Map(); // toolCallId -> { details, argsEl, resultEl, hasResult }
+
+// ------------------------------------------------------------------ helpers
+
+function setToken(t) {
+  token = t;
+  if (t) sessionStorage.setItem("pir-token", t);
+}
+function api(path, opts = {}) {
+  return fetch(path, {
+    ...opts,
+    headers: { ...(opts.headers || {}), "x-pi-remote-token": token, "content-type": "application/json" },
+  });
+}
+let toastTimer;
+function toast(msg, ms = 3500) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), ms);
+}
+function setBusy(b) {
+  busy = b;
+  $("status-dot").classList.toggle("busy", b);
+  // Send doubles as Steer while busy, so it stays enabled (server picks mode).
+  btnSend.disabled = stopped;
+  btnQueue.disabled = stopped || !b;
+  btnAbort.disabled = stopped || !b;
+  btnSend.textContent = b ? "Steer" : "Send";
+  if (!b) inputEl.focus();
+}
+function updateMeta(s) {
+  const parts = [];
+  if (s.sessionName) parts.push(s.sessionName);
+  if (s.model) parts.push(s.model);
+  if (s.thinkingLevel && s.thinkingLevel !== "off") parts.push("thinking:" + s.thinkingLevel);
+  if (s.cwd) parts.push(s.cwd);
+  $("meta").textContent = parts.join("  ·  ");
+  $("meta").title = parts.join("\n");
+}
+function atBottom() {
+  return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
+}
+function pinBottom(force) {
+  if (force || atBottom()) transcript.scrollTop = transcript.scrollHeight;
+}
+
+// ------------------------------------------------- markdown (safe, DOM-based)
+
+function inline(el, text) {
+  const re = /(`[^`]*`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\((?:https?:\/\/|ftp:\/\/|\/)[^)\s]+\))/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.startsWith("`")) {
+      const c = document.createElement("code");
+      c.className = "inline";
+      c.textContent = tok.slice(1, -1);
+      el.appendChild(c);
+    } else if (tok.startsWith("**")) {
+      const b = document.createElement("strong");
+      b.textContent = tok.slice(2, -2);
+      el.appendChild(b);
+    } else if (tok.startsWith("*")) {
+      const i = document.createElement("em");
+      i.textContent = tok.slice(1, -1);
+      el.appendChild(i);
+    } else {
+      const mm = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+      if (mm && /^(https?:\/\/|ftp:\/\/|\/)/.test(mm[2])) {
+        const a = document.createElement("a");
+        a.href = mm[2];
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = mm[1];
+        el.appendChild(a);
+      } else {
+        el.appendChild(document.createTextNode(tok));
+      }
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function renderMarkdown(el, text) {
+  el.textContent = "";
+  const lines = String(text).split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith("```")) { buf.push(lines[i]); i++; }
+      i++; // closing fence (or EOF)
+      const pre = document.createElement("pre");
+      pre.className = "code";
+      const code = document.createElement("code");
+      code.textContent = buf.join("\n");
+      pre.appendChild(code);
+      el.appendChild(pre);
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) {
+      const tag = "h" + h[1].length;
+      const elh = document.createElement(tag);
+      inline(elh, h[2]);
+      el.appendChild(elh);
+      i++;
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+      const ul = document.createElement("ul");
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        inline(li, lines[i].replace(/^\s*([-*]|\d+\.)\s+/, ""));
+        ul.appendChild(li);
+        i++;
+      }
+      el.appendChild(ul);
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const q = document.createElement("blockquote");
+      q.style.cssText = "margin:4px 0;padding-left:10px;border-left:2px solid var(--border);color:var(--dim)";
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        const p = document.createElement("div");
+        inline(p, lines[i].replace(/^\s*>\s?/, ""));
+        q.appendChild(p);
+        i++;
+      }
+      el.appendChild(q);
+      continue;
+    }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
+      const hr = document.createElement("hr");
+      hr.style.cssText = "border:none;border-top:1px solid var(--border);margin:8px 0";
+      el.appendChild(hr);
+      i++;
+      continue;
+    }
+    if (line.trim() === "") { i++; continue; }
+    const p = document.createElement("p");
+    p.style.whiteSpace = "pre-wrap";
+    p.style.wordBreak = "break-word";
+    while (i < lines.length && lines[i].trim() !== "" && !/^(#{1,4}\s|\s*([-*]|\d+\.)\s|\s*>|```)/.test(lines[i])) {
+      inline(p, lines[i]);
+      p.appendChild(document.createTextNode("\n"));
+      i++;
+    }
+    el.appendChild(p);
+  }
+}
+
+// ------------------------------------------------------------- rendering
+
+function msgLabel(role, extra) {
+  const label = document.createElement("div");
+  label.className = "label";
+  label.appendChild(document.createTextNode(role));
+  if (extra) {
+    const b = document.createElement("span");
+    b.className = "badge";
+    b.textContent = extra;
+    label.appendChild(b);
+  }
+  return label;
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((c) => (c && c.type === "text" ? c.text : "")).join("");
+  }
+  return "";
+}
+
+function toolTitle(toolName, args) {
+  try {
+    const a = args || {};
+    const first = a.command || a.path || a.url || a.pattern || a.query || a.file_path || a.text;
+    if (typeof first === "string" && first.trim()) {
+      const s = first.replace(/\s+/g, " ").trim();
+      return `${toolName} · ${s.length > 90 ? s.slice(0, 90) + "…" : s}`;
+    }
+    const s = JSON.stringify(a);
+    return `${toolName} · ${s.length > 90 ? s.slice(0, 90) + "…" : s}`;
+  } catch {
+    return String(toolName);
+  }
+}
+
+function addCompaction(entry) {
+  const div = document.createElement("div");
+  div.className = "compaction";
+  div.textContent = `— context compacted (${entry.tokensBefore ?? "?"} tokens before) —`;
+  transcript.appendChild(div);
+}
+
+function addUserMessage(message, source) {
+  const div = document.createElement("div");
+  div.className = "msg user";
+  const badge = source === "interactive" ? "terminal" : source === "extension" ? "web" : source || undefined;
+  div.appendChild(msgLabel("you", badge));
+  const body = document.createElement("div");
+  body.className = "body";
+  body.textContent = textOf(message.content);
+  div.appendChild(body);
+  transcript.appendChild(div);
+}
+
+function addToolBlock(toolCallId, toolName, args) {
+  const details = document.createElement("details");
+  details.className = "tool";
+  const summary = document.createElement("summary");
+  summary.textContent = toolTitle(toolName, args);
+  const argsEl = document.createElement("div");
+  argsEl.className = "args";
+  try { argsEl.textContent = JSON.stringify(args, null, 2); } catch { argsEl.textContent = String(args); }
+  const resultEl = document.createElement("div");
+  resultEl.className = "result";
+  resultEl.hidden = true;
+  details.appendChild(summary);
+  details.appendChild(argsEl);
+  details.appendChild(resultEl);
+  transcript.appendChild(details);
+  const rec = { details, summary, resultEl, hasResult: false };
+  toolBlocks.set(toolCallId, rec);
+  return rec;
+}
+
+function fillToolResult(rec, message) {
+  if (!rec) return;
+  rec.hasResult = true;
+  const txt = textOf(message.content);
+  rec.resultEl.hidden = false;
+  const head = document.createElement("div");
+  head.className = "head";
+  head.textContent = message.isError ? "✗ result (error)" : "✓ result";
+  rec.resultEl.textContent = "";
+  rec.resultEl.appendChild(head);
+  const pre = document.createElement("div");
+  pre.textContent = txt.length > 4000 ? txt.slice(0, 4000) + "\n… [truncated in view]" : txt;
+  rec.resultEl.appendChild(pre);
+}
+
+function addAssistantMessage(message, streaming) {
+  const div = document.createElement("div");
+  div.className = "msg assistant";
+  div.appendChild(msgLabel("assistant"));
+  const body = document.createElement("div");
+  body.className = "body";
+  const content = message.content;
+  const thinking = Array.isArray(content)
+    ? content.filter((c) => c && c.type === "thinking").map((c) => c.thinking ?? c.text ?? "").join("")
+    : "";
+
+  // Thinking block (live while streaming, static from history).
+  const d = document.createElement("details");
+  d.className = "thinking";
+  const s = document.createElement("summary");
+  s.textContent = "thinking";
+  const pre = document.createElement("pre");
+  pre.textContent = thinking;
+  d.appendChild(s);
+  d.appendChild(pre);
+  d.hidden = !thinking.trim();
+  body.appendChild(d);
+
+  const textEl = document.createElement("div");
+  textEl.className = "text";
+  if (streaming) {
+    streamEl = textEl;
+    streamThinkEl = pre;
+    streamThinkBox = d;
+    streamTextBuf = textOf(content);
+    streamThinkBuf = thinking;
+    textEl.classList.add("streaming-cursor");
+    textEl.style.whiteSpace = "pre-wrap";
+    textEl.style.wordBreak = "break-word";
+    textEl.textContent = streamTextBuf;
+  } else {
+    renderMarkdown(textEl, textOf(content));
+  }
+  body.appendChild(textEl);
+  div.appendChild(body);
+  transcript.appendChild(div);
+}
+
+function renderSnapshot(s) {
+  metaState = s || {};
+  transcript.textContent = "";
+  toolBlocks.clear();
+  streamEl = null;
+  updateMeta(s);
+  setBusy(!!s.busy);
+  for (const entry of s.entries || []) {
+    if (entry.kind === "compaction") { addCompaction(entry); }
+    else if (entry.kind === "custom") {
+      const div = document.createElement("div");
+      div.className = "compaction";
+      div.textContent = textOf(entry.content);
+      transcript.appendChild(div);
+    } else if (entry.kind === "message" && entry.message) {
+      const m = entry.message;
+      if (m.role === "user") addUserMessage(m, entry.source);
+      else if (m.role === "assistant") addAssistantMessage(m, false);
+      else if (m.role === "toolResult") {
+        const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
+        if (rec) fillToolResult(rec, m);
+        else {
+          const r = addToolBlock(m.toolCallId || `t${Math.random().toString(36).slice(2)}`, m.toolName || "tool", null);
+          r.summary.textContent = toolTitle(m.toolName || "tool", null) + " · (from history)";
+          fillToolResult(r, m);
+        }
+      }
+    }
+  }
+  pinBottom(true);
+}
+
+// ----------------------------------------------------------------- SSE
+
+function onDelta(d) {
+  const ev = d.event;
+  if (!ev || !streamEl) return;
+  if (ev.type === "text_delta" && typeof ev.delta === "string") {
+    streamTextBuf += ev.delta;
+    streamDirty = true;
+  } else if (ev.type === "thinking_delta" && typeof ev.delta === "string") {
+    streamThinkBuf += ev.delta;
+    streamDirty = true;
+  }
+}
+
+function flushStream() {
+  if (!streamDirty || !streamEl) return;
+  streamDirty = false;
+  if (streamThinkEl) {
+    streamThinkEl.textContent = streamThinkBuf;
+    streamThinkBox.hidden = !streamThinkBuf.trim();
+  }
+  streamEl.textContent = streamTextBuf;
+  pinBottom();
+}
+
+function finalizeStream() {
+  if (!streamEl) return;
+  const el = streamEl;
+  if (streamThinkEl) streamThinkEl.textContent = streamThinkBuf;
+  if (streamThinkBox) streamThinkBox.hidden = !streamThinkBuf.trim();
+  streamEl = null;
+  streamThinkEl = null;
+  streamThinkBox = null;
+  el.classList.remove("streaming-cursor");
+  el.style.whiteSpace = "";
+  el.style.wordBreak = "";
+  renderMarkdown(el, streamTextBuf);
+  streamTextBuf = "";
+  streamThinkBuf = "";
+  streamDirty = false;
+  pinBottom();
+}
+
+function onMsg(d) {
+  switch (d.type) {
+    case "message_start": {
+      const m = d.message || {};
+      if (m.role === "user") {
+        addUserMessage(m, d.source);
+      } else if (m.role === "assistant") {
+        finalizeStream();
+        addAssistantMessage(m, true);
+      } else if (m.role === "toolResult") {
+        const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
+        if (rec) fillToolResult(rec, m);
+      }
+      pinBottom();
+      break;
+    }
+    case "message_delta":
+      onDelta(d);
+      if (streamDirty) requestAnimationFrame(flushStream);
+      break;
+    case "message_end": {
+      const m = d.message || {};
+      if (m.role === "assistant") finalizeStream();
+      else if (m.role === "toolResult") {
+        const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
+        if (rec) fillToolResult(rec, m);
+      }
+      break;
+    }
+    case "tool_start": {
+      const rec = addToolBlock(d.toolCallId, d.toolName, d.args);
+      rec.details.open = false;
+      pinBottom();
+      break;
+    }
+    case "tool_update":
+      break; // results arrive via toolResult messages
+    case "tool_end": {
+      const rec = d.toolCallId ? toolBlocks.get(d.toolCallId) : undefined;
+      if (rec && d.isError) rec.details.classList.add("error");
+      break;
+    }
+    case "agent": {
+      if (d.phase === "settled") setBusy(!!d.busy);
+      else if (d.phase === "start") setBusy(true);
+      break;
+    }
+    case "turn":
+      break;
+    case "model":
+      if (d.model) updateMeta({ ...metaState, model: d.model, thinkingLevel: d.thinkingLevel });
+      break;
+    case "thinking":
+      if (d.level) updateMeta({ ...metaState, thinkingLevel: d.level });
+      break;
+    case "session_name":
+      updateMeta({ ...metaState, sessionName: d.name });
+      break;
+    case "input":
+      if (d.source === "interactive" && d.preview) toast(`terminal: ${d.preview}`, 2500);
+      break;
+    case "session_changed":
+      if (d.snapshot) renderSnapshot(d.snapshot);
+      toast(`session changed (${d.reason || "?"})`, 4000);
+      break;
+    case "compact":
+      toast(`context compacted (${d.reason || "?"})`, 4000);
+      break;
+  }
+}
+
+let metaState = {};
+
+function connect() {
+  if (stopped || !token) return;
+  if (es) { es.close(); es = null; }
+  es = new EventSource(`/api/stream?t=${encodeURIComponent(token)}`);
+  es.addEventListener("hello", (e) => {
+    renderSnapshot(JSON.parse(e.data));
+  });
+  es.addEventListener("msg", (e) => {
+    try { onMsg(JSON.parse(e.data)); } catch (err) { /* ignore malformed */ }
+  });
+  es.onopen = () => {
+    inputEl.disabled = false;
+    setBusy(metaState.busy ?? false);
+  };
+  es.onerror = () => {
+    es.close();
+    es = null;
+    if (stopped) return;
+    inputEl.disabled = true;
+    fetch("/api/state", { headers: { "x-pi-remote-token": token } })
+      .then((r) => {
+        if (r.status === 401) showTokenOverlay("Token rejected — enter the current token (it changes on /web restart).");
+        else scheduleReconnect();
+      })
+      .catch(scheduleReconnect);
+  };
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer || stopped) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, 2000);
+}
+
+function showTokenOverlay(msg) {
+  const ov = $("overlay");
+  ov.hidden = false;
+  if (msg) $("token-input").placeholder = msg;
+  $("token-input").focus();
+}
+
+// ---------------------------------------------------------------- composer
+
+async function sendInput(mode) {
+  const text = inputEl.value;
+  if (!text.trim() || stopped) return;
+  btnSend.disabled = true;
+  try {
+    const r = await api("/api/message", { method: "POST", body: JSON.stringify({ text, mode }) });
+    if (r.status === 401) { showTokenOverlay("Unauthorized — enter the current token."); return; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 409) toast("Agent is busy — use Steer or Follow-up instead.");
+      else toast(`Send failed: ${data.error || r.status}`);
+      return;
+    }
+    inputEl.value = "";
+    inputEl.style.height = "auto";
+    if (mode !== "send") toast(`queued (${mode})`);
+  } catch (err) {
+    toast(`Send failed: ${err.message}`);
+  } finally {
+    setBusy(busy);
+  }
+}
+
+btnSend.addEventListener("click", () => sendInput(busy ? "steer" : "send"));
+btnQueue.addEventListener("click", () => sendInput("followUp"));
+btnAbort.addEventListener("click", async () => {
+  try {
+    const r = await api("/api/abort", { method: "POST" });
+    if (r.status === 409) setBusy(false);
+    else if (r.ok) toast("abort requested");
+  } catch {
+    toast("abort failed");
+  }
+});
+btnStop.addEventListener("click", async () => {
+  stopped = true;
+  if (es) { es.close(); es = null; }
+  inputEl.disabled = true;
+  btnStop.disabled = true;
+  try { await api("/api/stop", { method: "POST" }); } catch { /* server may be gone */ }
+  toast("web server stopped", 6000);
+});
+inputEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendInput(busy ? "steer" : "send");
+  }
+});
+inputEl.addEventListener("input", () => {
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + "px";
+});
+$("token-go").addEventListener("click", () => {
+  const t = $("token-input").value.trim();
+  if (!t) return;
+  setToken(t);
+  $("overlay").hidden = true;
+  stopped = false;
+  btnStop.disabled = false;
+  inputEl.disabled = false;
+  connect();
+});
+$("token-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("token-go").click();
+});
+
+// ------------------------------------------------------------------ boot
+
+(async function boot() {
+  if (!token) { showTokenOverlay(); return; }
+  inputEl.disabled = true;
+  try {
+    const r = await api("/api/state");
+    if (r.status === 401) { showTokenOverlay("Unauthorized — enter the current token."); return; }
+    if (!r.ok) throw new Error(String(r.status));
+    const s = await r.json();
+    metaState = s;
+    renderSnapshot(s);
+    connect();
+  } catch (err) {
+    toast(`Cannot reach pi-remote server: ${err.message}`);
+    inputEl.disabled = false;
+  }
+})();
+</script>
+</body>
+</html>
