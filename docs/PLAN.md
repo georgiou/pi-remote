@@ -31,7 +31,7 @@ Core loop shipped. All verification so far used **zero LLM calls** (2-slot local
 
 1. **Real-browser pass** — open the URL in a browser, drive a real turn (one prompt, cheap), fix rendering/UX nits. Expected: styling, auto-scroll edge cases, mobile width.
 2. **Local install test** — `pi install /home/georgiou/Projects/pi-remote` (user settings), confirm `/web` appears, `pi remove` to undo.
-3. **Tag & (optionally) push** — `git init`/tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
+3. **Tag & (optionally) push** — repo initialized (initial commit on `main`); tag `v0.1.0`; git-install path (`pi install git:…@v0.1.0`) once a remote exists.
 
 ## Backlog (post-v0.1.0, rough priority order)
 
