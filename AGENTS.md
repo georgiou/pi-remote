@@ -15,14 +15,17 @@ Guidance for AI agents (and humans) working in this repository.
 2. **Never run pi model calls in tests.** The local LLM engine (llama-server, Qwen3.8-27B) has **only 2 slots**; concurrent/continuous pi prompts queue and look like deadlocks (~14s for trivial prompts under contention). Test without the model:
    - `npx jiti test/smoke.ts` — node-level, fake bridge, real HTTP. **Run this on any change to `extensions/` or `test/`.**
    - `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension commands are dispatched by `session.prompt()` **before** the LLM, so this exercises real pi with zero model traffic.
-   - tmux TUI E2E — now wrapped as **`make e2e`** (installs the copy, runs the loop, cleans up). The manual pattern (useful for variations like `--session <uuid>` or extra curls):
+   - tmux TUI E2E — wrapped as **`make e2e`** (installs the copy, runs the loop, cleans up). **Tests never write the global config** — `~/.pi/agent/extensions/pi-remote.json` is the user's real settings (an older `make e2e` clobbered + deleted it). Use a per-run scratch dir with a test-only **project** config instead. Manual pattern (useful for variations like `--session <uuid>` or extra curls):
      ```bash
-     tmux new-session -d -s piw -x 200 -y 50 "cd $PWD && pi -e $PWD/extensions/pi-remote.ts"
+     D=$(mktemp -d); mkdir -p "$D/.pi"
+     echo '{"port":45999,"bind":"127.0.0.1","token":"testfixedtoken123"}' > "$D/.pi/pi-remote.json"
+     tmux new-session -d -s piw -x 200 -y 50 -c "$D" "pi --approve -e $PWD/extensions/pi-remote.ts"
      sleep 8; tmux send-keys -t piw "/web" Enter; sleep 2
-     # poll: ss -tln | grep :<port>, curl /api/state with the config token
-     tmux send-keys -t piw "/web stop" Enter; tmux kill-session -t piw
+     # poll: ss -tln | grep :45999, curl /api/state with the config token
+     tmux send-keys -t piw "/web stop" Enter
+     tmux kill-session -t piw; rm -rf "$D"
      ```
-   - A temporary **global** config with a fixed token makes this scriptable: `mkdir -p ~/.pi/agent/extensions && echo '{"port":45999,"bind":"127.0.0.1","token":"testfixedtoken123"}' > ~/.pi/agent/extensions/pi-remote.json` (delete afterwards). Project config lives at `<cwd>/.pi/pi-remote.json` and is only read for trusted projects — see `loadConfig`/`configPaths` in the source.
+   - Why a scratch dir works: project config `<cwd>/.pi/pi-remote.json` is only read when the project is trusted (`ctx.isProjectTrusted()` in `configPaths`; the merge lives in `loadConfig`). A dir whose only project file is `.pi/pi-remote.json` has no trust-requiring resources, so trust resolves true; `--approve` forces it for that run and saves no decision (pi `docs/security.md`).
    - **Visual checks** (UI changes): Playwright + Chromium are available in this sandbox (`require('/home/georgiou/.sandbox/.pi/agent/npm/node_modules/playwright')`, browsers in `~/.cache/ms-playwright/`). With the tmux+config setup above, a small node script can screenshot the page at desktop/mobile viewports, probe the DOM, and capture console errors; then `read` the PNGs and inspect them. The HTML is cached at server start — `/web stop` + `/web` (or a full tmux restart) is needed after editing `web/index.html`. This is the only way to catch pure-CSS/DOM bugs (e.g. the 2026-08-20 overlay `hidden`-override bug, which every protocol-level test missed). Tip: resume a session with `--session <uuid>` to get a non-empty transcript without any model call.
 3. **Security defaults are load-bearing.** Loopback-only bind by default; token required on every data route; constant-time compare; images stripped from the wire. Do not weaken any of these.
 4. **Wire protocol is a two-sided contract.** Every event emitted in `extensions/pi-remote.ts` (normalizers + special-cased `input`/`message_start`) must have a handler in `web/index.html` (`onMsg`), and both sides share the shapes in `docs/DESIGN.md` §5. Update both files and the doc together.
@@ -34,6 +37,7 @@ extensions/pi-remote.ts   extension entry: /web command, --web flags, lifecycle,
 extensions/server.ts      RemoteServer class: HTTP+SSE, auth, snapshot, Tailscale detect
 web/index.html            single-page UI (vanilla JS, no CDN, no build step)
 test/smoke.ts             smoke tests (jiti) — run with: npx jiti test/smoke.ts
+test/repro-midstream-connect.ts  mid-stream-connect regression (real web UI in DOM stub)
 docs/DESIGN.md            architecture, wire protocol, API spec
 docs/PLAN.md              status + roadmap
 ```

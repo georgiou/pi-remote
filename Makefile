@@ -6,7 +6,6 @@
 # ~/.pi/agent/ — moving the repo breaks it.)
 
 DEST   ?= $(HOME)/.pi/agent/extensions/pi-remote
-PI_CFG ?= $(HOME)/.pi/agent/extensions/pi-remote.json
 PORT   ?= 45999
 TOKEN  ?= testfixedtoken123
 TMUX_S ?= piremote
@@ -37,22 +36,31 @@ uninstall: ## Remove the installed copy
 	rm -rf "$(DEST)"
 	@echo "uninstalled $(DEST)"
 
+# e2e config lives in a per-run scratch dir as a test-only PROJECT config
+# (<dir>/.pi/pi-remote.json), with pi started in that dir via `--approve`
+# (trusts project files for this run only; saves no decision). Never write
+# $(HOME)/.pi/agent/extensions/pi-remote.json here — that file is the user's
+# real config and an older e2e clobbered + deleted it.
 e2e: install ## TUI E2E, zero LLM: installed pkg → tmux pi → /web → 401/200 → /web stop
-	@echo '{"port":$(PORT),"bind":"127.0.0.1","token":"$(TOKEN)"}' > "$(PI_CFG)"
-	@tmux kill-session -t $(TMUX_S) 2>/dev/null || true
-	@tmux new-session -d -s $(TMUX_S) -x 200 -y 50 "pi"
-	@sleep 10
-	@tmux send-keys -t $(TMUX_S) "/web" Enter
-	@sleep 3
-	@ss -tln | grep -q ":$(PORT)" || { echo "FAIL: nothing listening on :$(PORT)"; tmux kill-session -t $(TMUX_S) 2>/dev/null; rm -f "$(PI_CFG)"; exit 1; }
-	@code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(PORT)/api/state); \
-	if [ "$$code" != "401" ]; then echo "FAIL: expected 401 without token, got $$code"; exit 1; fi
-	@code=$$(curl -s -o /dev/null -w '%{http_code}' -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state); \
-	if [ "$$code" != "200" ]; then echo "FAIL: expected 200 with token, got $$code"; exit 1; fi
-	@echo "auth OK (401 without token / 200 with)"
-	@tmux send-keys -t $(TMUX_S) "/web stop" Enter
-	@sleep 2
-	@if ss -tln | grep -q ":$(PORT)"; then echo "FAIL: port still open after /web stop"; exit 1; fi
-	@tmux kill-session -t $(TMUX_S) 2>/dev/null || true
-	@rm -f "$(PI_CFG)"
-	@echo "e2e OK"
+	@set -e; \
+	D=$$(mktemp -d "$${TMPDIR:-/tmp}/pi-remote-e2e-XXXXXX"); \
+	mkdir -p "$$D/.pi"; \
+	echo '{"port":$(PORT),"bind":"127.0.0.1","token":"$(TOKEN)"}' > "$$D/.pi/pi-remote.json"; \
+	echo "e2e scratch dir: $$D (test-only project config; removed on exit)"; \
+	cleanup() { tmux kill-session -t $(TMUX_S) 2>/dev/null || true; rm -rf "$$D"; }; \
+	trap cleanup EXIT; \
+	tmux kill-session -t $(TMUX_S) 2>/dev/null || true; \
+	tmux new-session -d -s $(TMUX_S) -x 200 -y 50 -c "$$D" "pi --approve"; \
+	sleep 10; \
+	tmux send-keys -t $(TMUX_S) "/web" Enter; \
+	sleep 3; \
+	if ! ss -tln | grep -q ":$(PORT)"; then echo "FAIL: nothing listening on :$(PORT)"; exit 1; fi; \
+	code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(PORT)/api/state); \
+	if [ "$$code" != "401" ]; then echo "FAIL: expected 401 without token, got $$code"; exit 1; fi; \
+	code=$$(curl -s -o /dev/null -w '%{http_code}' -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state); \
+	if [ "$$code" != "200" ]; then echo "FAIL: expected 200 with token, got $$code"; exit 1; fi; \
+	echo "auth OK (401 without token / 200 with)"; \
+	tmux send-keys -t $(TMUX_S) "/web stop" Enter; \
+	sleep 2; \
+	if ss -tln | grep -q ":$(PORT)"; then echo "FAIL: port still open after /web stop"; exit 1; fi; \
+	echo "e2e OK"
