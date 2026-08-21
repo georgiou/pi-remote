@@ -227,6 +227,11 @@ export class RemoteServer {
   /** One node:http server (a server can only bind one address). */
   private makeServer(): Server {
     const s = createServer((req, res) => {
+      // A client dying mid-response surfaces as an async 'error' event on the
+      // response (write after end, socket reset) — NOT a sync throw. An
+      // unhandled 'error' event would crash the whole pi process, so swallow
+      // it: the client is gone and there is nothing to do.
+      res.on("error", () => undefined);
       this.handle(req, res).catch((err) => {
         // Log internally; don't echo unexpected errors (paths, internals) to clients.
         console.error(`[pi-remote] request handler error: ${err?.message ?? err}`);
@@ -344,7 +349,15 @@ export class RemoteServer {
         if (!res.write(frame)) {
           const slow = (this.slowClients.get(res) ?? 0) + 1;
           this.slowClients.set(res, slow);
-          if (slow >= 3) res.end();
+          if (slow >= 3) {
+            // Drop NOW, not on 'close': a keep-alive socket stays open past
+            // res.end(), so the response would linger in the set and the next
+            // forward() would write to an ended response — on Node 22 that
+            // emits an unhandled async 'error' (ERR_STREAM_WRITE_AFTER_END)
+            // that kills pi.
+            this.clients.delete(res);
+            res.end();
+          }
         } else {
           this.slowClients.delete(res);
         }
@@ -525,14 +538,18 @@ export class RemoteServer {
       "cache-control": "no-cache, no-transform",
       connection: "keep-alive",
     });
-    res.write("retry: 2000\n\n");
+    // Safety net for writes after the client went away (async 'error' on
+    // Node 22, see above): instead of crashing pi, drop the client — it
+    // auto-reconnects and re-snapshots.
+    res.on("error", () => this.clients.delete(res));
+    res.on("close", () => this.clients.delete(res));
     try {
+      res.write("retry: 2000\n\n");
       res.write(`event: hello\ndata: ${JSON.stringify(this.snapshot())}\n\n`);
     } catch {
       /* ignore */
     }
     this.clients.add(res);
-    res.on("close", () => this.clients.delete(res));
   }
 
   private json(res: ServerResponse, status: number, body: unknown): void {

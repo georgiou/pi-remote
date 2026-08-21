@@ -31,6 +31,7 @@ Core loop shipped. Annotated tag `v0.1.0` on `main` (2026-08-20); no git remote 
 | README / AGENTS / DESIGN / PLAN docs | ✅ |
 | Security review fixes (tailscale detector case fix, custom-entry image strip, no CORS, referrer policy, URL token strip, protocol-relative link reject, SSE backpressure, `maxConnections`, start-race guard, generic 500) | ✅ (smoke) |
 | Visual pass fixes — **overlay bug** (`#overlay { display: flex }` overrode the `hidden` attribute, so the token dialog covered the whole app and intercepted every click, even on valid-token loads — invisible to all protocol-level tests) + mobile composer stacking + header title wrap | ✅ (Playwright headless, before/after screenshots) |
+| **Write-after-end crash fix** — a slow-dropped SSE client left its *ended* response registered (keep-alive keeps the socket open past `res.end()`, so `close` never fired); the next forwarded event wrote to it and Node 22 emitted an unhandled async `ERR_STREAM_WRITE_AFTER_END` ('error' event, not a sync throw — invisible to the existing try/catches) → `uncaughtException` → pi exited. Fix: drop the client from the set immediately on slow-end + `error` listener on every response (drops dead clients instead of crashing) | ✅ (smoke regression: stalled raw-socket client → slow-drop → next forward → no uncaughtException, server alive) |
 
 ### Next (finish v0.1.0)
 

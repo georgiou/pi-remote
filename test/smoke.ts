@@ -6,6 +6,7 @@
  *   npx jiti test/smoke.ts
  */
 import assert from "node:assert/strict";
+import net from "node:net";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,7 +124,7 @@ function sseFrames(res: Response) {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  return async function nextFrame(): Promise<{ event: string; data: any }> {
+  const nextFrame = async function (): Promise<{ event: string; data: any }> {
     for (;;) {
       const idx = buf.indexOf("\n\n");
       if (idx !== -1) {
@@ -143,6 +144,14 @@ function sseFrames(res: Response) {
       buf += decoder.decode(value, { stream: true });
     }
   };
+  const cancel = async () => {
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed */
+    }
+  };
+  return { next: nextFrame, cancel };
 }
 
 // -------------------------------------------------------------------- main
@@ -267,7 +276,7 @@ async function main() {
   assert.equal(streamRes.status, 200);
   assert.match(streamRes.headers.get("content-type")!, /text\/event-stream/);
   assert.equal(streamRes.headers.get("access-control-allow-origin"), null, "no CORS headers on SSE");
-  const next = sseFrames(streamRes);
+  const { next, cancel } = sseFrames(streamRes);
   const hello = await next();
   assert.equal(hello.event, "hello");
   assert.equal(hello.data.sessionId, "sid-123");
@@ -280,6 +289,70 @@ async function main() {
   assert.deepEqual(f2.data, { type: "agent", phase: "start" });
   const f3 = await next();
   assert.equal(f3.data.type, "tool_start");
+
+  // Regression (write-after-end crash): a stalled SSE client that gets
+  // slow-dropped must not leave an ended response in the client set. On
+  // Node 22 a write to an ended response does not throw — it emits 'error'
+  // (ERR_STREAM_WRITE_AFTER_END) on nextTick; with no 'error' listener that
+  // was an unhandled 'error' event → uncaughtException → pi exited on the
+  // very next forwarded event. Keep-alive keeps the socket open past
+  // res.end(), so pre-fix the response lingered in the set indefinitely.
+  {
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => uncaught.push(e);
+    process.on("uncaughtException", onUncaught);
+    const waitFor = (pred: () => boolean, ms: number) =>
+      new Promise<boolean>((done) => {
+        const t0 = Date.now();
+        const iv = setInterval(() => {
+          if (pred() || Date.now() - t0 > ms) {
+            clearInterval(iv);
+            done(pred());
+          }
+        }, 5);
+      });
+    try {
+      // Detach the fetch-based stream first (its un-read body would backpressure too).
+      await cancel();
+      assert.equal(
+        await waitFor(() => (server as any).clients.size === 0, 2000),
+        true,
+        "detached stream closed server-side",
+      );
+
+      // Raw SSE client that stops reading once connected (stalled client).
+      const sock = net.connect(info.port, "127.0.0.1");
+      await new Promise<void>((ok, fail) => {
+        sock.once("connect", ok);
+        sock.once("error", fail);
+      });
+      sock.write(`GET /api/stream?t=${T} HTTP/1.1\r\nhost: 127.0.0.1\r\naccept: text/event-stream\r\n\r\n`);
+      assert.equal(
+        await waitFor(() => (server as any).clients.size === 1, 2000),
+        true,
+        "stalled client connected",
+      );
+      sock.pause();
+
+      // Big forwards until the slow-client guard drops it (3 consecutive
+      // backpressured writes).
+      const big = { type: "agent", phase: "start", pad: "x".repeat(256 * 1024) };
+      for (let i = 0; i < 80 && (server as any).clients.size > 0; i++) {
+        server.forward(big);
+      }
+      assert.equal((server as any).clients.size, 0, "stalled client dropped by slow-client guard");
+
+      // The event that used to kill pi: forwarded while the ended response
+      // was (pre-fix) still registered.
+      server.forward({ type: "agent", phase: "end" });
+      await new Promise((r) => setTimeout(r, 50)); // let nextTick 'error' fire
+      assert.deepEqual(uncaught, [], "write after end must not crash pi (uncaughtException)");
+      assert.equal(server.isRunning, true, "server still running after dead-client writes");
+      sock.destroy();
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }
 
   // message send (idle)
   const m1 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "from web" } });
