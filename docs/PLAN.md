@@ -6,15 +6,15 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Current status: v0.1.0 (tagged)
+## Current status: v0.2.0 (tagged)
 
-Core loop shipped. Annotated tag `v0.1.0` on `main` (2026-08-20); no git remote yet — push + git-install path (`pi install git:…@v0.1.0`) pending a remote. All verification so far used **zero LLM calls** (2-slot local engine — see `AGENTS.md` constraint #2).
+v0.2.0 adds `/web status` (URL(s) on demand — start/restart announce only the port, no persistent status-bar entry), fixes the `--web-bind` flag default (was v4-loopback-only, now falls through to the documented loopback v4+v6 default), and simplifies server/extension/web internals (DRY: `normalizePort`/`safe`/`listenOne`/`startFresh`/`trackInflight`, web `applyToolResult`/`renderStreamThink`). E2E now uses a per-run scratch dir with a test-only **project** config (never the user's global config). Annotated tag `v0.2.0` on `main` (2026-08-21); no git remote yet — push + git-install path (`pi install git:…@v0.2.0`) pending a remote. All verification so far used **zero LLM calls** (2-slot local engine — see `AGENTS.md` constraint #2).
 
 | Item | Status |
 |---|---|
 | In-process extension, zero runtime deps | ✅ |
-| `/web` start/stop/restart/url/bind in TUI | ✅ (tmux E2E) |
-| `--web` / `--web-port` / `--web-bind` flags | ✅ |
+| `/web` start/stop/restart/status/url/bind in TUI (start/restart announce port only, no status-bar entry; URL(s) on demand via `status`, alias `url`) | ✅ (tmux E2E) |
+| `--web` / `--web-port` / `--web-bind` flags | ✅ (fixed: `--web-bind`'s registered default was `"127.0.0.1"`, so bare `pi --web` bound v4-loopback only — deviating from the documented v4+v6 default that `/web` used. Default is now `""` (→ server default) and `pi --web` matches `/web`) |
 | Token auth (random per start + fixed via global/project config) | ✅ (smoke + E2E) |
 | pi-convention config paths (`~/.pi/agent/extensions/` + trusted `<cwd>/.pi/`, project overrides global) | ✅ (smoke + E2E merge test) |
 | `/web config` read-only provenance display (no command writes config — by convention) | ✅ (tmux E2E) |
@@ -33,6 +33,7 @@ Core loop shipped. Annotated tag `v0.1.0` on `main` (2026-08-20); no git remote 
 | Visual pass fixes — **overlay bug** (`#overlay { display: flex }` overrode the `hidden` attribute, so the token dialog covered the whole app and intercepted every click, even on valid-token loads — invisible to all protocol-level tests) + mobile composer stacking + header title wrap | ✅ (Playwright headless, before/after screenshots) |
 | **Write-after-end crash fix** — a slow-dropped SSE client left its *ended* response registered (keep-alive keeps the socket open past `res.end()`, so `close` never fired); the next forwarded event wrote to it and Node 22 emitted an unhandled async `ERR_STREAM_WRITE_AFTER_END` ('error' event, not a sync throw — invisible to the existing try/catches) → `uncaughtException` → pi exited. Fix: drop the client from the set immediately on slow-end + `error` listener on every response (drops dead clients instead of crashing) | ✅ (smoke regression: stalled raw-socket client → slow-drop → next forward → no uncaughtException, server alive) |
 | **Stale HTML after `/web stop` + `/web`** — module-level HTML cache was never dropped, so edited `web/index.html` was not served on in-process restart (contradicted AGENTS.md's documented workflow). Fix: `stop()` clears the cache | ✅ (smoke: edit → stop → start serves marker; verified to fail pre-fix) |
+| **In-flight message lost on connect** — a message streaming when the web client connected never appeared (pi commits to the session only at `message_end`, so snapshots couldn't contain it; `message_start` is a fire-once broadcast; the client drops deltas for a message whose start it missed) — it only "started working" when the next message arrived. Fix: the extension tracks the in-flight assistant partial and `snapshot()` appends it flagged `streaming`; the web renders it as a live block so deltas append and `message_end` finalizes it | ✅ (smoke: snapshot shape; `test/repro-midstream-connect.ts`: real extension + server + real web UI, two clients connecting mid-message — verified to fail pre-fix) |
 | **Hostile-client battery** (same bug class, verified safe): RST mid-body (body-reading and no-body-reading routes), garbage/truncated/unknown-method HTTP, 64 KB header (431), oversized request line (414), 2 MB body (400), RST mid-SSE + forward hammer, HEAD, 6th client (429), stop with in-flight requests, double stop — all under `uncaughtException` + `unhandledRejection` traps | ✅ (smoke) |
 
 ### Next (finish v0.1.0)
@@ -80,7 +81,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 
 ## Test strategy (summary — details in AGENTS.md #2)
 
-1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens).
+1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens). `test/repro-midstream-connect.ts` — same harness class but boots the **real web UI**: mid-stream connect / reconnect regression (in-flight message visibility).
 2. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
-3. tmux TUI E2E — real session: `/web` → curl state/SSE → `/resume` rebind → `/web stop`.
+3. tmux TUI E2E — real session: `/web` → curl state/SSE → `/resume` rebind → `/web stop`. Config for tests: test-only **project** config in a per-run scratch dir + `pi --approve` (never the global config — that's the user's real settings).
 4. One real model turn per UI change batch (batch them; the engine has 2 slots).

@@ -109,6 +109,7 @@ if (urlToken) {
   try { history.replaceState(null, "", location.pathname + location.hash); } catch { /* non-http context */ }
 }
 let busy = false, stopped = false;
+let metaState = {};
 let es = null, reconnectTimer = null;
 let streamEl = null, streamThinkEl = null, streamThinkBox = null, streamTextBuf = "", streamThinkBuf = "", streamDirty = false;
 const toolBlocks = new Map(); // toolCallId -> { details, argsEl, resultEl, hasResult }
@@ -346,6 +347,13 @@ function addToolBlock(toolCallId, toolName, args) {
   return rec;
 }
 
+/** Fill the tool block for a toolResult message (from stream or history). Returns it (or undefined). */
+function applyToolResult(m) {
+  const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
+  if (rec) fillToolResult(rec, m);
+  return rec;
+}
+
 function fillToolResult(rec, message) {
   if (!rec) return;
   rec.hasResult = true;
@@ -421,11 +429,13 @@ function renderSnapshot(s) {
     } else if (entry.kind === "message" && entry.message) {
       const m = entry.message;
       if (m.role === "user") addUserMessage(m, entry.source);
-      else if (m.role === "assistant") addAssistantMessage(m, false);
+      // `streaming` entries are the in-flight assistant message (not yet
+      // committed to the session): render as a live block so deltas that
+      // follow on the stream append to it and message_end finalizes it.
+      else if (m.role === "assistant") addAssistantMessage(m, !!entry.streaming);
       else if (m.role === "toolResult") {
-        const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
-        if (rec) fillToolResult(rec, m);
-        else {
+        if (!applyToolResult(m)) {
+          // History entry whose tool_start was never seen: synthesize a block.
           const r = addToolBlock(m.toolCallId || `t${Math.random().toString(36).slice(2)}`, m.toolName || "tool", null);
           r.summary.textContent = toolTitle(m.toolName || "tool", null) + " · (from history)";
           fillToolResult(r, m);
@@ -450,13 +460,16 @@ function onDelta(d) {
   }
 }
 
+function renderStreamThink() {
+  if (!streamThinkEl) return;
+  streamThinkEl.textContent = streamThinkBuf;
+  streamThinkBox.hidden = !streamThinkBuf.trim();
+}
+
 function flushStream() {
   if (!streamDirty || !streamEl) return;
   streamDirty = false;
-  if (streamThinkEl) {
-    streamThinkEl.textContent = streamThinkBuf;
-    streamThinkBox.hidden = !streamThinkBuf.trim();
-  }
+  renderStreamThink();
   streamEl.textContent = streamTextBuf;
   pinBottom();
 }
@@ -464,8 +477,7 @@ function flushStream() {
 function finalizeStream() {
   if (!streamEl) return;
   const el = streamEl;
-  if (streamThinkEl) streamThinkEl.textContent = streamThinkBuf;
-  if (streamThinkBox) streamThinkBox.hidden = !streamThinkBuf.trim();
+  renderStreamThink();
   streamEl = null;
   streamThinkEl = null;
   streamThinkBox = null;
@@ -489,8 +501,7 @@ function onMsg(d) {
         finalizeStream();
         addAssistantMessage(m, true);
       } else if (m.role === "toolResult") {
-        const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
-        if (rec) fillToolResult(rec, m);
+        applyToolResult(m);
       }
       pinBottom();
       break;
@@ -502,10 +513,7 @@ function onMsg(d) {
     case "message_end": {
       const m = d.message || {};
       if (m.role === "assistant") finalizeStream();
-      else if (m.role === "toolResult") {
-        const rec = m.toolCallId ? toolBlocks.get(m.toolCallId) : undefined;
-        if (rec) fillToolResult(rec, m);
-      }
+      else if (m.role === "toolResult") applyToolResult(m);
       break;
     }
     case "tool_start": {
@@ -549,8 +557,6 @@ function onMsg(d) {
       break;
   }
 }
-
-let metaState = {};
 
 function connect() {
   if (stopped || !token) return;

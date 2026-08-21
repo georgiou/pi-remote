@@ -26,6 +26,14 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 export interface Bridge {
   pi: ExtensionAPI;
   ctx: ExtensionContext;
+  /**
+   * The assistant message currently streaming, if any. pi commits a message
+   * to the session only at `message_end`, so it is NOT in
+   * `ctx.sessionManager.getBranch()` while in flight — `snapshot()` appends
+   * it so a client connecting mid-stream still receives the current message
+   * (its `message_start` was already broadcast and is not replayed).
+   */
+  inflight?: () => unknown | null | undefined;
 }
 
 export interface ServerOptions {
@@ -81,6 +89,15 @@ export function findTailscaleIps(
 /** Wrap an IPv6 literal in brackets for URL hosts; other hosts pass through. */
 export function urlHost(addr: string): string {
   return addr.includes(":") ? `[${addr}]` : addr;
+}
+
+/** Default port when none is configured. */
+export const DEFAULT_PORT = 4173;
+
+/** Coerce a configured/supplied port to a valid positive int port, or undefined. */
+export function normalizePort(p: unknown): number | undefined {
+  const n = typeof p === "string" ? Number(p) : p;
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
 
 /** pi-remote config (all keys optional; see docs for paths). */
@@ -150,7 +167,7 @@ export function sanitizeMessage(msg: unknown): unknown {
 }
 
 /** Run fn, returning undefined on any error instead of throwing. */
-function safe<T>(fn: () => T): T | undefined {
+export function safe<T>(fn: () => T): T | undefined {
   try {
     return fn();
   } catch {
@@ -203,9 +220,8 @@ export class RemoteServer {
       // exposure is opt-in ("tailscale", an explicit IP, or 0.0.0.0/::).
       binds = ["127.0.0.1", "::1"];
     }
-    const port = opts.port && Number.isFinite(opts.port) && opts.port > 0 ? Math.floor(opts.port) : 4173;
     this.info = {
-      port,
+      port: normalizePort(opts.port) ?? DEFAULT_PORT,
       binds,
       token:
         opts.token && opts.token.length >= 8
@@ -222,6 +238,18 @@ export class RemoteServer {
   /** Point the server at a new session (session replacement). */
   rebind(bridge: Bridge): void {
     this.bridge = bridge;
+  }
+
+  /** One node:http server listening on (port, addr). Rejects on listen errors. */
+  private listenOne(addr: string, port: number): Promise<Server> {
+    const s = this.makeServer();
+    return new Promise<void>((ok, fail) => {
+      s.once("error", fail);
+      s.listen(port, addr, () => {
+        s.removeListener("error", fail);
+        ok();
+      });
+    }).then(() => s);
   }
 
   /** One node:http server (a server can only bind one address). */
@@ -257,35 +285,25 @@ export class RemoteServer {
     let bound: number | undefined;
     outer: for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
       const port = this.info.port + offset;
-      const round: Server[] = [];
-      for (const addr of this.info.binds) {
-        const s = this.makeServer();
-        try {
-          await new Promise<void>((ok, fail) => {
-            s.once("error", fail);
-            s.listen(port, addr, () => {
-              s.removeListener("error", fail);
-              ok();
-            });
-          });
-          round.push(s);
-        } catch (err: any) {
-          for (const s2 of round) {
-            try {
-              s2.close();
-            } catch {
-              /* ignore */
-            }
+      try {
+        for (const addr of this.info.binds) servers.push(await this.listenOne(addr, port));
+      } catch (err: any) {
+        // Roll back the partially bound set, then retry the next port.
+        for (const s of servers) {
+          try {
+            s.close();
+          } catch {
+            /* ignore */
           }
-          if (err?.code !== "EADDRINUSE") throw err;
-          continue outer;
         }
+        servers = [];
+        if (err?.code !== "EADDRINUSE") throw err;
+        continue outer;
       }
-      servers = round;
       bound = port;
       break;
     }
-    if (bound === undefined || servers.length === 0) {
+    if (bound === undefined) {
       throw new Error(
         `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${this.info.port + PORT_FALLBACK}`,
       );
@@ -403,6 +421,14 @@ export class RemoteServer {
       }
     } catch {
       /* sessionManager not ready */
+    }
+    // Append the in-flight assistant message: it is not in getBranch() yet
+    // (pi commits at message_end) and its message_start already went out —
+    // without this, a client connecting mid-stream would miss the message
+    // entirely (deltas alone are orphaned without the start).
+    const inflight = safe(() => this.bridge.inflight?.()) ?? null;
+    if (inflight && (inflight as Record<string, unknown>).role === "assistant") {
+      entries.push({ kind: "message", streaming: true, message: sanitizeMessage(inflight) });
     }
     const model = ctx.model;
     return {

@@ -10,7 +10,7 @@ import net from "node:net";
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { RemoteServer, detectTailscaleIps, findTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
+import { DEFAULT_PORT, RemoteServer, detectTailscaleIps, findTailscaleIps, loadConfig, normalizePort, readConfigFile, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
 
@@ -213,6 +213,23 @@ async function main() {
   assert.equal(urlHost("100.75.1.2"), "100.75.1.2");
   assert.equal(urlHost("fd7a::1"), "[fd7a::1]");
 
+  // --- unit: normalizePort (single validation point shared by server + extension)
+  assert.equal(normalizePort(4173), 4173);
+  assert.equal(normalizePort("4173"), 4173);
+  assert.equal(normalizePort(4173.9), 4173);
+  assert.equal(normalizePort("0"), undefined);
+  assert.equal(normalizePort(-5), undefined);
+  assert.equal(normalizePort("abc"), undefined);
+  assert.equal(normalizePort(undefined), undefined);
+  assert.equal(normalizePort(null), undefined);
+  assert.equal(DEFAULT_PORT, 4173);
+
+  // --- unit: safe (swallows throws, passes values through)
+  assert.equal(safe(() => 1), 1);
+  assert.equal(safe(() => {
+    throw new Error("x");
+  }), undefined);
+
   // --- unit: loadConfig (pi-convention paths, project overrides global)
   const tmp = mkdtempSync(join(tmpdir(), "pi-remote-cfg-"));
   const globalCfg = join(tmp, "global.json");
@@ -279,6 +296,30 @@ async function main() {
     "images stripped from custom entries",
   );
   assert.equal(state.headers.get("access-control-allow-origin"), null, "no CORS headers on data routes");
+
+  // Regression (in-flight message loss on connect): pi commits a message to
+  // the session only at message_end, so a streaming assistant message is
+  // absent from getBranch(). bridge.inflight supplies it; snapshot() appends
+  // it flagged `streaming` so late-connecting clients receive the current
+  // message (its message_start was already broadcast and is not replayed).
+  {
+    (bridge as any).inflight = () => ({
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "partial " }],
+      timestamp: 99,
+    });
+    const sInflight: any = await req(base, "/api/state", { token: T });
+    const last = sInflight.body.entries[sInflight.body.entries.length - 1];
+    assert.equal(last.kind, "message", "in-flight message appended to snapshot");
+    assert.equal(last.streaming, true, "in-flight entry flagged streaming");
+    assert.equal(last.message.content[1].text, "partial ");
+    (bridge as any).inflight = () => null;
+    const sCleared: any = await req(base, "/api/state", { token: T });
+    assert.ok(
+      !sCleared.body.entries.some((e: any) => e.streaming),
+      "no streaming entry once in-flight cleared",
+    );
+  }
 
   // 404 / 405
   assert.equal((await req(base, "/nope", { token: T })).status, 404);

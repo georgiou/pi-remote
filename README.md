@@ -21,7 +21,7 @@ tmux → pi TUI (unchanged, yours)
 - **Live mirror** — streaming assistant text + thinking, tool calls with args/results, model/thinking changes, compaction, session name
 - **Full control from the web** — send prompts, steer mid-run, queue follow-ups, abort the current run
 - **Both clients at once** — web input appears in the TUI as a normal user message (with a "web" badge in the web view; the TUI shows a "message sent from web" notification)
-- **Auth** — random per-start token; the URL is printed in the TUI (notification + status bar). All API routes require it.
+- **Auth** — random per-start token; the URL with token is printed on demand via `/web status` (the one-time start note shows only the port; no persistent status line). All API routes require it.
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
 - **Start/stop at will** — `/web` in the TUI; `--web` flag; auto-stops on exit; survives `/new`, `/resume`, `/fork`
 - **Minimal overhead** — zero runtime dependencies (Node builtins only); no server, no timers, no event forwarding when no browser is connected
@@ -70,10 +70,10 @@ In any pi TUI session (e.g. inside tmux):
 
 | Command | Effect |
 |---|---|
-| `/web` | Start the web view (or show status if already running). Prints the URL + token and keeps it in the status bar. |
+| `/web` | Start the web view. When already running, show status (URL + token). |
 | `/web stop` | Stop the web view. |
 | `/web restart` | Restart with a fresh token (unless a fixed token is set in config). |
-| `/web url` | Print the URL + token again. |
+| `/web status` | Show running state + URL(s) with token (on demand — nothing is shown persistently while running). `/web url` is an alias. |
 | `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP (v4/v6), `0.0.0.0`, `::`, or `tailscale` (v4+v6). |
 
@@ -91,9 +91,9 @@ pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detecte
 pi --web --web-bind tailscale
 ```
 
-pi-remote finds your Tailscale address(es) on the Linux `tailscale0` interface — the tailnet IPv4 and IPv6 — and listens on **all of them, same port, no other interface**. Both URLs are printed; open `http://<tailscale-ip>:4173/?t=<token>` or `http://[fd7a:…]:4173/?t=<token>` from any device on your tailnet. (Detection is Linux-only; elsewhere, pass the address explicitly.)
+pi-remote finds your Tailscale address(es) on the Linux `tailscale0` interface — the tailnet IPv4 and IPv6 — and listens on **all of them, same port, no other interface**. `/web status` prints the URL(s); open `http://<tailscale-ip>:4173/?t=<token>` or `http://[fd7a:…]:4173/?t=<token>` from any device on your tailnet. (Detection is Linux-only; elsewhere, pass the address explicitly.)
 
-A specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) are printed alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
+A specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) show in `/web status` alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
 
 ### Config files
 

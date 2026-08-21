@@ -8,7 +8,7 @@
  *   /web                   start the web view (or show status if running)
  *   /web stop              stop the web view
  *   /web restart           restart (fresh token unless a fixed config token is set)
- *   /web url               print the URL with token again
+ *   /web status            show state + URL(s) with token (/web url is an alias)
  *   /web bind <addr>       (re)start bound to <addr> (ip v4/v6 | 0.0.0.0 | :: | tailscale = v4+v6)
  *
  * CLI flags:
@@ -24,7 +24,7 @@
  */
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { RemoteServer, detectTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, urlHost, type RemoteConfig, type ServerInfo, type ServerOptions } from "./server.ts";
+import { DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile, safe, sanitizeMessage, urlHost, type RemoteConfig, type ServerInfo, type ServerOptions } from "./server.ts";
 
 /**
  * Config file paths, pi-convention (same pattern as the bundled sandbox
@@ -63,17 +63,18 @@ export default function (pi: ExtensionAPI) {
     type: "string",
     default: "4173",
   });
+  // Default "" (not "127.0.0.1"): an unset --web-bind must fall through to
+  // the server's documented default (loopback v4+v6), not a v4-only bind.
   pi.registerFlag("web-bind", {
-    description: "pi-remote: bind address for --web (ip v4/v6 | 0.0.0.0 | :: | tailscale)",
+    description: "pi-remote: bind address for --web (ip v4/v6 | 0.0.0.0 | :: | tailscale; default: loopback v4+v6)",
     type: "string",
-    default: "127.0.0.1",
+    default: "",
   });
 
   const resolveOpts = (ctx: ExtensionContext, bindArg?: string, portArg?: string): ServerOptions => {
     const cfg: RemoteConfig = loadConfig(configPaths(ctx));
-    const port = portArg !== undefined && portArg !== "" ? Number(portArg) : cfg.port;
     return {
-      port: port && Number.isFinite(port) && port > 0 ? Math.floor(port) : undefined,
+      port: normalizePort(portArg !== undefined && portArg !== "" ? portArg : cfg.port),
       bind: bindArg || cfg.bind || undefined,
       token: cfg.token,
     };
@@ -101,14 +102,20 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
+  // Deliberately no URL and no persistent status-bar entry: one short note
+  // on start; the URL(s) with token are on demand via /web status.
   const announce = (ctx: ExtensionContext, info: ServerInfo): void => {
-    const urls = displayUrls(info);
-    try {
-      ctx.ui.setStatus("pi-remote", urls[urls.length - 1]);
-    } catch {
-      /* non-TUI context */
+    note(ctx, `pi-remote started — :${info.port} (URL: /web status)`);
+  };
+
+  /** Running state + URL(s) with token, on demand. */
+  const showStatus = (ctx: ExtensionContext): void => {
+    if (!server?.isRunning) {
+      note(ctx, "pi-remote: not running", "warning");
+      return;
     }
-    note(ctx, `pi-remote started — ${urls.length > 1 ? urls.join("  /  ") : urls[0]}`);
+    const info = server.info;
+    note(ctx, `pi-remote: running — ${info.binds.join(" + ")} :${info.port}\n${displayUrls(info).join("\n")}`);
   };
 
   /** In-flight start (per instance) — a concurrent /web reuses it instead of binding a second server. */
@@ -116,7 +123,7 @@ export default function (pi: ExtensionAPI) {
   const startServer = async (ctx: ExtensionContext, opts: ServerOptions): Promise<ServerInfo> => {
     if (starting) return starting;
     const p = (async () => {
-      const s = new RemoteServer({ pi, ctx }, opts);
+      const s = new RemoteServer({ pi, ctx, inflight: () => inflightMessage }, opts);
       const info = await s.start();
       server = s;
       return info;
@@ -129,16 +136,17 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  const stopServer = async (ctx?: ExtensionContext): Promise<void> => {
+  const stopServer = async (): Promise<void> => {
     if (!server) return;
     const s = server;
     server = null;
     await s.stop();
-    try {
-      ctx?.ui.setStatus("pi-remote", "");
-    } catch {
-      /* ignore */
-    }
+  };
+
+  /** Stop (if running) and start fresh with the given options. */
+  const startFresh = async (ctx: ExtensionContext, opts: ServerOptions): Promise<void> => {
+    if (server?.isRunning) await stopServer();
+    announce(ctx, await startServer(ctx, opts));
   };
 
   // ----------------------------------------------------------------- command
@@ -150,16 +158,16 @@ export default function (pi: ExtensionAPI) {
    */
   const showConfig = (ctx: ExtensionContext): void => {
     const paths = configPaths(ctx);
+    // Read each file once — for both the effective values and the provenance.
     const g = readConfigFile(paths.global);
     const p = paths.project ? readConfigFile(paths.project) : undefined;
-    const opts = resolveOpts(ctx);
     const src = (key: keyof RemoteConfig): string => {
       if (p && p.value[key] !== undefined) return "project";
       if (g.value[key] !== undefined) return "global";
       return "default";
     };
-    const port = server?.isRunning ? server.info.port : (opts.port ?? 4173);
-    const bind = server?.isRunning ? server.info.binds.join(" + ") : (opts.bind ?? "127.0.0.1");
+    const port = server?.isRunning ? server.info.port : (normalizePort(p?.value.port ?? g.value.port) ?? DEFAULT_PORT);
+    const bind = server?.isRunning ? server.info.binds.join(" + ") : (p?.value.bind ?? g.value.bind ?? "127.0.0.1 + ::1");
     const lines: string[] = ["pi-remote config:"];
     if (server?.isRunning) lines.push(`  server:  running — ${server.info.url}`);
     lines.push(
@@ -177,13 +185,14 @@ export default function (pi: ExtensionAPI) {
     if (pi.getFlag("web") === true) {
       const pf = pi.getFlag("web-port");
       const bf = pi.getFlag("web-bind");
-      lines.push(`  flags:     --web auto-start (port: ${typeof pf === "string" ? pf : "4173"}, bind: ${typeof bf === "string" ? bf : "127.0.0.1"})`);
+      const bindShown = typeof bf === "string" && bf !== "" ? bf : "loopback (default)";
+      lines.push(`  flags:     --web auto-start (port: ${typeof pf === "string" && pf !== "" ? pf : DEFAULT_PORT}, bind: ${bindShown})`);
     }
     note(ctx, lines.join("\n"));
   };
 
   pi.registerCommand("web", {
-    description: "pi-remote: /web [start|stop|restart|url|config|bind <addr>]",
+    description: "pi-remote: /web [start|stop|restart|status|url|config|bind <addr>]",
     handler: async (args, ctx) => {
       const parts = (args ?? "").trim().split(/\s+/).filter(Boolean);
       const [cmd = ""] = parts;
@@ -192,10 +201,7 @@ export default function (pi: ExtensionAPI) {
         switch (cmd.toLowerCase()) {
           case "":
           case "start": {
-            if (server?.isRunning) {
-              note(ctx, "pi-remote: already running — URL in the status bar");
-              return;
-            }
+            if (server?.isRunning) return showStatus(ctx);
             announce(ctx, await startServer(ctx, resolveOpts(ctx)));
             return;
           }
@@ -204,18 +210,17 @@ export default function (pi: ExtensionAPI) {
               note(ctx, "pi-remote: not running", "warning");
               return;
             }
-            await stopServer(ctx);
+            await stopServer();
             note(ctx, "pi-remote: stopped");
             return;
           }
           case "restart": {
-            if (server?.isRunning) await stopServer(ctx);
-            announce(ctx, await startServer(ctx, resolveOpts(ctx)));
+            startFresh(ctx, resolveOpts(ctx));
             return;
           }
+          case "status":
           case "url": {
-            if (server?.isRunning) note(ctx, displayUrls(server.info).join("  /  "));
-            else note(ctx, "pi-remote: not running", "warning");
+            showStatus(ctx);
             return;
           }
           case "config": {
@@ -227,12 +232,11 @@ export default function (pi: ExtensionAPI) {
               note(ctx, "usage: /web bind <ip v4/v6 | 0.0.0.0 | :: | tailscale>", "warning");
               return;
             }
-            if (server?.isRunning) await stopServer(ctx);
-            announce(ctx, await startServer(ctx, resolveOpts(ctx, arg)));
+            startFresh(ctx, resolveOpts(ctx, arg));
             return;
           }
           default:
-            note(ctx, "usage: /web [start|stop|restart|url|config|bind <addr>]", "warning");
+            note(ctx, "usage: /web [start|stop|restart|status|url|config|bind <addr>]", "warning");
         }
       } catch (err: any) {
         note(ctx, `pi-remote: ${err?.message ?? err}`, "error");
@@ -246,7 +250,7 @@ export default function (pi: ExtensionAPI) {
     if (!isCurrent()) return;
     if (server?.isRunning) {
       // Session replacement: keep serving, rebind to the new session.
-      server.rebind({ pi, ctx });
+      server.rebind({ pi, ctx, inflight: () => inflightMessage });
       server.forward({ type: "session_changed", reason: event.reason, snapshot: server.snapshot() });
       announce(ctx, server.info);
       return;
@@ -274,30 +278,40 @@ export default function (pi: ExtensionAPI) {
     if (!isCurrent()) return;
     // Stop on quit; on session replacement the new session_start rebinds instead.
     if (event.reason === "quit" && server?.isRunning) {
-      await stopServer(ctx);
+      await stopServer();
     }
   });
 
   // ------------------------------------------------------------ event bridge
 
   let pendingInputSource: string | undefined;
+  /**
+   * The assistant message currently streaming (its growing partial, from
+   * `message_start`/`message_update`). pi commits it to the session only at
+   * `message_end`, so it is invisible to `getBranch()`-based snapshots — the
+   * server reads this via `bridge.inflight` and appends it, letting a client
+   * that connects mid-stream receive the current message (its `message_start`
+   * was already broadcast and is never replayed; deltas alone would be
+   * orphaned). Per instance: on session replacement the new instance starts
+   * with a clean tracker. Updated and broadcast in the same synchronous
+   * stretch in `onForward`, so a connecting client sees a given delta either
+   * in the snapshot or on the stream — never both, never neither.
+   */
+  let inflightMessage: unknown = null;
 
   const normalizers: Record<string, (e: any, ctx: ExtensionContext) => Record<string, unknown> | null> = {
     agent_start: () => ({ type: "agent", phase: "start" }),
     agent_end: () => ({ type: "agent", phase: "end" }),
-    agent_settled: (_e, ctx) => {
-      let busy = false;
-      try {
-        busy = !ctx.isIdle();
-      } catch {
-        /* ignore */
-      }
-      return { type: "agent", phase: "settled", busy };
-    },
+    agent_settled: (_e, ctx) => ({
+      type: "agent",
+      phase: "settled",
+      busy: safe(() => !ctx.isIdle()) ?? false,
+    }),
     turn_start: (e) => ({ type: "turn", phase: "start", index: e.turnIndex }),
     turn_end: (e) => ({ type: "turn", phase: "end", index: e.turnIndex }),
     // Strip the growing `partial` snapshot — clients only need the delta.
-    // (On reconnect the client re-snapshots, so no data is lost.)
+    // (On reconnect the client re-snapshots, so no data is lost: the
+    // in-flight message is part of the snapshot via bridge.inflight.)
     message_update: (e) => {
       const ev = e.assistantMessageEvent;
       if (!ev || typeof ev.delta !== "string") return null;
@@ -330,9 +344,24 @@ export default function (pi: ExtensionAPI) {
     session_compact: (e) => ({ type: "compact", reason: e.reason }),
   };
 
+  /**
+   * Update the in-flight tracker for snapshot() (see above). Set on the
+   * assistant's own start/update events; cleared at ANY message_end (the
+   * commit point) and on run boundaries, so it can never go stale.
+   */
+  const trackInflight = (eventName: string, event: any): void => {
+    if ((eventName === "message_start" || eventName === "message_update") && event.message?.role === "assistant") {
+      inflightMessage = event.message;
+    } else if (eventName === "message_end" || eventName === "agent_start" || eventName === "agent_end") {
+      inflightMessage = null;
+    }
+  };
+
   const onForward = (eventName: string, event: any, ctx: ExtensionContext): void => {
     if (!isCurrent() || !server?.isRunning) return;
     try {
+      trackInflight(eventName, event);
+
       let wire: Record<string, unknown> | null = null;
       if (eventName === "input") {
         pendingInputSource = event.source;

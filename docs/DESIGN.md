@@ -56,7 +56,7 @@ tmux → pi TUI process
 
 ### 3.1 `extensions/pi-remote.ts` (entry)
 
-- Registers `/web` command (`start|stop|restart|url|config|bind <addr>`; `config` is a read-only provenance display — by pi convention, config files are edited by hand, cf. the bundled `sandbox` extension's `/sandbox`), plus `--web` / `--web-port` / `--web-bind` flags.
+- Registers `/web` command (`start|stop|restart|status|url|config|bind <addr>`; `config` is a read-only provenance display — by pi convention, config files are edited by hand, cf. the bundled `sandbox` extension's `/sandbox`), plus `--web` / `--web-port` / `--web-bind` flags. Start/restart announce only the port (one note, no persistent status-bar entry); the URL(s) with token are on demand via `status` (alias `url`).
 - `session_start`: if a server is running → `rebind` to the new `{pi, ctx}` and push `session_changed` + fresh snapshot; else auto-start if `--web`.
 - `session_shutdown`: stop only on `quit` (replacement flows rebind instead).
 - Subscribes ~15 session/agent/tool events and forwards **normalized** wire events via `server.forward()` (no-op when no client is connected).
@@ -67,7 +67,7 @@ tmux → pi TUI process
 
 - `start()`: one `node:http` server per bound address, **all on the same port** (a server can only bind one address); fallback `port..port+10` rolls back the whole set and retries the next port; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
 - Bind resolution: literal v4/v6 → that address; `0.0.0.0`/`::` → that wildcard; `tailscale` → detected v4 + v6 (v4 first); default → `127.0.0.1` + `::1` (loopback both stacks, **even when Tailscale is present**).
-- `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`).
+- `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`). The in-flight assistant message (if any, from `bridge.inflight`) is appended as a `streaming` entry — it is not in `getBranch()` yet (pi commits at `message_end`), and without it a client connecting mid-stream would miss the current message entirely (its `message_start` was already broadcast; deltas alone are orphaned).
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
 - `detectTailscaleIps()`: reads the Linux `tailscale0` interface from `os.networkInterfaces()` (pure Node, no shell-outs) — its v4 plus global (non-link-local) v6. The interface name is the whole signal; the pure `findTailscaleIps(map)` is unit-tested over fixtures.
@@ -115,12 +115,15 @@ Single file, no CDN, no framework.
   "entries": [
     { "kind": "message",    "id": "…", "timestamp": "…", "message": AgentMessage },
     { "kind": "compaction", "id": "…", "timestamp": "…", "summary": "…", "tokensBefore": 0 },
-    { "kind": "custom",     "id": "…", "timestamp": "…", "content": "…" }
+    { "kind": "custom",     "id": "…", "timestamp": "…", "content": "…" },
+    { "kind": "message",    "streaming": true, "message": AgentMessage }  // in-flight, see below
   ]
 }
 ```
 
 `AgentMessage.content` image items are replaced by `{ "type": "image", "mediaType": "…", "placeholder": true }`. The same stripping is applied to the content of `custom` entries.
+
+An assistant message that is **currently streaming** is not in the session yet (pi commits at `message_end`), and its `message_start` was already broadcast (SSE has no replay) — so a client connecting mid-stream would otherwise miss it entirely. The extension therefore tracks the in-flight partial (`bridge.inflight`) and the snapshot appends it as a final entry flagged `"streaming": true`. The client renders it as a *live* streaming block, so deltas arriving afterwards append to it and `message_end` finalizes it as usual. Node is single-threaded and the tracker update + `forward()` for one event run in the same synchronous stretch, so a given delta reaches a connecting client either in the snapshot or on the stream — never both, never neither (no dupes, no gaps).
 
 ### 5.2 SSE (`GET /api/stream`)
 
@@ -143,7 +146,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
 | `session_changed` | `reason`, `snapshot` | extension (on rebind) |
 
-Client rule: on `hello` or `session_changed` → full re-render; deltas only make sense against a rendered streaming assistant block.
+Client rule: on `hello` or `session_changed` → full re-render; `streaming` snapshot entries render as a live streaming assistant block so subsequent `message_delta` events append to it (deltas otherwise only make sense against a rendered streaming assistant block).
 
 ### 5.3 HTTP API
 
@@ -161,7 +164,7 @@ Non-matching: 404; wrong method: 405.
 ## 6. Design decisions & rationale
 
 1. **SSE over WebSocket.** Server→client is 95% of the traffic; the only client→server needs are small POSTs. SSE needs zero deps, gets browser auto-reconnect (`retry:`), and plays well with proxies.
-2. **Delta-only streaming.** `message_update` carries a growing `partial` snapshot — forwarding it whole would make long responses O(n²) on the wire. Only `{type, delta}` is forwarded; reconnects re-snapshot, so nothing is lost.
+2. **Delta-only streaming, with the in-flight message in the snapshot.** `message_update` carries a growing `partial` snapshot — forwarding it whole would make long responses O(n²) on the wire. Only `{type, delta}` is forwarded. Reconnects re-snapshot, and the snapshot *includes* the in-flight assistant message (`bridge.inflight`, flagged `streaming`) — otherwise a mid-stream connect would lose the current message: pi commits it only at `message_end`, and its `message_start` is a fire-once broadcast. (This was the "current message missing until the next one" bug, 2026-08-21.)
 3. **Module-level server + rebind.** pi re-runs the extension factory on every session replacement, and `pi.on()` offers no unsubscribe. Keeping the server at module level means `/resume` etc. don't drop browser connections; the generation counter prevents stale-instance events.
 4. **Snapshot from `getBranch()`, not `buildContextEntries()`.** The web view shows the *whole* transcript (including pre-compaction messages with compaction dividers), not just what the LLM currently sees.
 5. **Token = capability.** Full agent control (it can run bash) travels with the token, so: loopback default, random per start, constant-time compare, and Tailscale binding as the remote-access mode (tailnet ACLs + token). A fixed token is supported via config for phone ergonomics — documented as a deliberate trade-off.
