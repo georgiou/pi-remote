@@ -7,9 +7,9 @@
  */
 import assert from "node:assert/strict";
 import net from "node:net";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { RemoteServer, detectTailscaleIps, findTailscaleIps, loadConfig, readConfigFile, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
@@ -114,6 +114,19 @@ function tryJson(text: string): any {
   } catch {
     return text;
   }
+}
+
+/** Poll pred() every 5ms until true or timeout; resolves with final state. */
+function waitFor(pred: () => boolean, ms: number): Promise<boolean> {
+  return new Promise((done) => {
+    const t0 = Date.now();
+    const iv = setInterval(() => {
+      if (pred() || Date.now() - t0 > ms) {
+        clearInterval(iv);
+        done(pred());
+      }
+    }, 5);
+  });
 }
 
 /**
@@ -301,16 +314,6 @@ async function main() {
     const uncaught: unknown[] = [];
     const onUncaught = (e: unknown) => uncaught.push(e);
     process.on("uncaughtException", onUncaught);
-    const waitFor = (pred: () => boolean, ms: number) =>
-      new Promise<boolean>((done) => {
-        const t0 = Date.now();
-        const iv = setInterval(() => {
-          if (pred() || Date.now() - t0 > ms) {
-            clearInterval(iv);
-            done(pred());
-          }
-        }, 5);
-      });
     try {
       // Detach the fetch-based stream first (its un-read body would backpressure too).
       await cancel();
@@ -351,6 +354,158 @@ async function main() {
       sock.destroy();
     } finally {
       process.off("uncaughtException", onUncaught);
+    }
+  }
+
+  // Hostile clients: nothing the network can do may crash the process. Same
+  // bug class as above — async socket/stream 'error' events and floating
+  // rejections that outlive the request handler (pi's runner only guards
+  // handler execution itself).
+  {
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => uncaught.push(e);
+    const onUnrejected = (e: unknown) => uncaught.push(e);
+    process.on("uncaughtException", onUncaught);
+    process.on("unhandledRejection", onUnrejected);
+    // Dedicated instance so scenarios can stop it mid-flight.
+    const sH = new RemoteServer(bridge, { port: BASE_PORT + 400, bind: "127.0.0.1" });
+    const infoH = await sH.start();
+    const portH = infoH.port;
+    const TH = infoH.token;
+    const baseH = `http://127.0.0.1:${portH}`;
+    const raw = (data: string) =>
+      new Promise<net.Socket>((res, rej) => {
+        const sock = net.connect(portH, "127.0.0.1");
+        sock.once("connect", () => {
+          sock.write(data);
+          res(sock);
+        });
+        sock.once("error", rej);
+      });
+    const firstLine = (sock: net.Socket, ms = 1000) =>
+      new Promise<string>((res) => {
+        let b = "";
+        const onData = (d: Buffer) => {
+          b += d;
+          const i = b.indexOf("\r\n");
+          if (i !== -1) {
+            sock.off("data", onData);
+            res(b.slice(0, i));
+          }
+        };
+        sock.on("data", onData);
+        setTimeout(() => {
+          sock.off("data", onData);
+          res(b);
+        }, ms);
+      });
+    const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const clients = () => (sH as any).clients.size;
+    try {
+      // 1. RST mid-body: POST headers + partial body, then destroy.
+      (await raw(
+        `POST /api/message?t=${TH} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{"text": "par`,
+      )).destroy();
+
+      // 2. Malformed HTTP: garbage, truncated request line, unknown method,
+      //    oversized header (node replies 431 and drops the socket).
+      for (const junk of [
+        "GARBAGE\r\n\r\n",
+        "GET /api/state HTTP/1.",
+        "FOO /api/state HTTP/1.1\r\nhost: x\r\n\r\n",
+        `GET /api/state HTTP/1.1\r\nhost: x\r\nbig: ${"x".repeat(64 * 1024)}\r\n\r\n`,
+      ]) {
+        const sock = await raw(junk);
+        await settle(30);
+        sock.destroy();
+      }
+
+      // 3. Oversized body (> 1MB MAX_BODY) -> 400, not a crash.
+      const sock3 = await raw(
+        `POST /api/message?t=${TH} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 1048598\r\n\r\n`,
+      );
+      sock3.write("x".repeat(1024 * 1024 + 10));
+      assert.match(await firstLine(sock3), / 400 /, "oversized body rejected");
+      sock3.destroy();
+
+      // 4. RST mid-SSE + forward hammer: writes to a destroyed socket in the
+      //    gap before the server processes 'close'.
+      const sseSock = await raw(`GET /api/stream?t=${TH} HTTP/1.1\r\nhost: x\r\n\r\n`);
+      assert.equal(await waitFor(() => clients() === 1, 2000), true, "SSE client connected");
+      sseSock.destroy();
+      for (let i = 0; i < 5; i++) sH.forward({ type: "agent", phase: "start", i });
+      await settle(50);
+      assert.equal(await waitFor(() => clients() === 0, 2000), true, "disconnected SSE client cleaned up");
+
+      // 5. HEAD / (untested path).
+      const head = await req(baseH, "/", { method: "HEAD", token: TH, raw: true });
+      assert.equal(head.status, 200);
+
+      // 6. MAX_CLIENTS: 6th stream gets 429 and is not registered.
+      const socks: net.Socket[] = [];
+      for (let i = 0; i < 5; i++) socks.push(await raw(`GET /api/stream?t=${TH} HTTP/1.1\r\nhost: x\r\n\r\n`));
+      assert.equal(await waitFor(() => clients() === 5, 2000), true, "5 clients connected");
+      const c6 = await raw(`GET /api/stream?t=${TH} HTTP/1.1\r\nhost: x\r\n\r\n`);
+      assert.match(await firstLine(c6), / 429 /, "6th client rejected");
+      assert.equal(clients(), 5, "429'd client not registered");
+      for (const s of [...socks, c6]) s.destroy();
+      assert.equal(await waitFor(() => clients() === 0, 2000), true, "all clients cleaned up");
+
+      // 7. Stop with in-flight requests: stalled body + live SSE.
+      const stalled = await raw(
+        `POST /api/message?t=${TH} HTTP/1.1\r\nhost: x\r\ncontent-length: 999999\r\n\r\n`,
+      );
+      const sse2 = await raw(`GET /api/stream?t=${TH} HTTP/1.1\r\nhost: x\r\n\r\n`);
+      assert.equal(await waitFor(() => clients() === 1, 2000), true, "SSE client connected for stop");
+      const stopR = await req(baseH, "/api/stop", { method: "POST", token: TH });
+      assert.equal(stopR.status, 200);
+      stalled.destroy();
+      sse2.destroy();
+      await settle(400);
+      assert.equal(sH.isRunning, false, "stopped with in-flight requests");
+
+      // 8. Double stop is a no-op (no ERR_SERVER_NOT_RUNNING escape).
+      await sH.stop();
+      assert.equal(sH.isRunning, false);
+
+      // (Re)start for the no-body-read scenarios below.
+      const sH2 = new RemoteServer(bridge, { port: BASE_PORT + 401, bind: "127.0.0.1" });
+      const infoH2 = await sH2.start();
+      const portH2 = infoH2.port;
+      const raw2 = (data: string | Buffer) =>
+        new Promise<net.Socket>((res, rej) => {
+          const sock = net.connect(portH2, "127.0.0.1");
+          sock.once("connect", () => {
+            sock.write(data);
+            res(sock);
+          });
+          sock.once("error", rej);
+        });
+
+      // 9. RST mid-body on a route that never reads the body (405 path).
+      (await raw2(
+        `POST /api/stream?t=${TH} HTTP/1.1\r\nhost: x\r\ncontent-length: 50\r\n\r\n{"par`,
+      )).destroy();
+
+      // 10. Oversized request line (parser must reject, not crash).
+      {
+        const sock = await raw2(`GET /${"x".repeat(100 * 1024)} HTTP/1.1\r\nhost: x\r\n\r\n`);
+        await settle(30);
+        sock.destroy();
+      }
+
+      await settle(50); // let any nextTick 'error' fire
+      assert.deepEqual(uncaught, [], `hostile client crashed the process: ${String(uncaught[0])}`);
+      await sH2.stop();
+      assert.equal(sH2.isRunning, false);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      process.off("unhandledRejection", onUnrejected);
+      try {
+        await sH.stop();
+      } catch {
+        /* already stopped */
+      }
     }
   }
 
@@ -437,6 +592,24 @@ async function main() {
   assert.equal(stopRes.status, 200);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(server.isRunning, false, "server stopped via /api/stop");
+
+  // HTML cache is dropped on stop: /web stop + /web serves an edited
+  // web/index.html within the same pi process (module-level cache would
+  // otherwise survive restarts until the process itself exits).
+  {
+    const htmlPath = resolve(__dirname, "../web/index.html");
+    const original = readFileSync(htmlPath, "utf8");
+    try {
+      writeFileSync(htmlPath, original + "<!--smoke-html-marker-->");
+      const sHtml = new RemoteServer(bridge, { port: BASE_PORT + 500, bind: "127.0.0.1" });
+      const infoHtml = await sHtml.start();
+      const text = await (await fetch(`http://127.0.0.1:${infoHtml.port}/`)).text();
+      assert.match(text, /smoke-html-marker/, "restarted server serves updated HTML");
+      await sHtml.stop();
+    } finally {
+      writeFileSync(htmlPath, original);
+    }
+  }
 
   clearTimeout(watchdog);
   console.log("ok — all pi-remote smoke tests passed");

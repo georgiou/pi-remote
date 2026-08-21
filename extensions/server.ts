@@ -315,6 +315,10 @@ export class RemoteServer {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    // Drop the HTML cache so /web stop + /web serves an edited
+    // web/index.html within the same pi process (module-level cache would
+    // otherwise survive restarts until the process itself exits).
+    htmlCache = undefined;
     if (this.pingTimer) clearInterval(this.pingTimer);
     for (const res of this.clients) {
       try {
