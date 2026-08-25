@@ -8,7 +8,9 @@
  *   GET  /              static web UI (open; contains no session data)
  *   GET  /api/state     JSON snapshot of the current session (auth)
  *   GET  /api/stream    SSE event stream (auth). First frame: `hello` with snapshot.
- *   POST /api/message   send user input: { text, mode: "send"|"steer"|"followUp" } (auth)
+ *   POST /api/message   send user input: { text, mode: "send"|"steer"|"followUp" } (auth);
+ *                      /<cmd> text dispatches pi commands (extension commands,
+ *                      prompt templates, skills) — see handleMessage()
  *   POST /api/abort     abort the current agent run (auth)
  *   POST /api/stop      stop this server (auth)
  *
@@ -173,6 +175,17 @@ export function safe<T>(fn: () => T): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Resolve the slash command in `/<name> …` text against pi's dispatchable
+ * commands (extension commands, prompt templates, skills — pi.getCommands()).
+ * undefined when the text is not a command or pi doesn't expose the list.
+ */
+function commandFor(pi: ExtensionAPI, text: string): { name: string; description?: string; source: string } | undefined {
+  const name = text.slice(1).split(/\s/, 1)[0];
+  if (!name) return undefined;
+  return safe(() => pi.getCommands())?.find((c) => c.name === name);
 }
 
 const PORT_FALLBACK = 10;
@@ -440,6 +453,12 @@ export class RemoteServer {
       thinkingLevel: ctx.thinkingLevel ?? null,
       busy: safe(() => !ctx.isIdle()) ?? false,
       usage: safe(() => ctx.getContextUsage()) ?? null,
+      // Dispatchable slash commands for the web composer's dropdown.
+      commands: (safe(() => pi.getCommands()) ?? []).map((c) => ({
+        name: c.name,
+        description: c.description ?? null,
+        source: c.source,
+      })),
       entries,
     };
   }
@@ -523,7 +542,13 @@ export class RemoteServer {
       return;
     }
     const { pi, ctx } = this.bridge;
-    if (mode === "send") {
+    // Slash-command dispatch (TUI parity): with expandPromptTemplates set, pi
+    // runs a registered extension command immediately — even while streaming;
+    // /skill: and /template names expand to a user message; unknown /text
+    // stays a literal message.
+    const cmd = text.startsWith("/") ? commandFor(pi, text) : undefined;
+    const runsCommand = cmd?.source === "extension";
+    if (mode === "send" && !runsCommand) {
       const idle = safe(() => ctx.isIdle());
       if (idle === false) {
         this.json(res, 409, { error: "busy", hint: "use mode 'steer' or 'followUp'" });
@@ -531,16 +556,27 @@ export class RemoteServer {
       }
     }
     try {
-      pi.sendUserMessage(text, mode === "send" ? undefined : { deliverAs: mode });
+      pi.sendUserMessage(
+        text,
+        mode === "send" ? { expandPromptTemplates: true } : { deliverAs: mode, expandPromptTemplates: true },
+      );
     } catch (err: any) {
       this.json(res, 503, { error: `send failed: ${err?.message ?? err}` });
       return;
     }
-    try {
-      ctx.ui?.notify?.("[pi-remote] message sent from web", "info");
-    } catch {
-      /* non-TUI context */
+    // Regular messages get a TUI note; commands produce their own TUI output
+    // (and a second notify would clobber it in the TUI's single notification
+    // slot). Web clients get the `command` echo event below.
+    if (!runsCommand) {
+      try {
+        ctx.ui?.notify?.("[pi-remote] message sent from web", "info");
+      } catch {
+        /* non-TUI context */
+      }
     }
+    // An executed command commits no transcript entry, so echo it on the
+    // wire — without this, clients would see nothing for a /cmd from the web.
+    if (runsCommand) this.forward({ type: "command", text, source: "web" });
     this.json(res, 202, { ok: true, mode });
   }
 

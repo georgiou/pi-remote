@@ -67,6 +67,11 @@ function makeBridge() {
     pi: {
       getSessionName: () => "test-session",
       sendUserMessage: (text: string, opts?: any) => calls.send.push({ text, opts }),
+      getCommands: () => [
+        { name: "web", description: "pi-remote: /web [start|stop|…]", source: "extension", sourceInfo: {} },
+        { name: "review", description: "prompt template", source: "prompt", sourceInfo: {} },
+        { name: "skill:fmt", description: "skill", source: "skill", sourceInfo: {} },
+      ],
     },
     ctx: {
       cwd: "/tmp/proj",
@@ -296,6 +301,11 @@ async function main() {
     "images stripped from custom entries",
   );
   assert.equal(state.headers.get("access-control-allow-origin"), null, "no CORS headers on data routes");
+  assert.deepEqual(state.body.commands, [
+    { name: "web", description: "pi-remote: /web [start|stop|…]", source: "extension" },
+    { name: "review", description: "prompt template", source: "prompt" },
+    { name: "skill:fmt", description: "skill", source: "skill" },
+  ], "snapshot lists dispatchable commands");
 
   // Regression (in-flight message loss on connect): pi commits a message to
   // the session only at message_end, so a streaming assistant message is
@@ -554,7 +564,7 @@ async function main() {
   const m1 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "from web" } });
   assert.equal(m1.status, 202);
   assert.equal(calls.send.length, 1);
-  assert.deepEqual(calls.send[0], { text: "from web", opts: undefined });
+  assert.deepEqual(calls.send[0], { text: "from web", opts: { expandPromptTemplates: true } });
   assert.ok(calls.notified.some((n: string) => n.includes("web")));
 
   // busy -> send rejected, steer accepted
@@ -563,10 +573,36 @@ async function main() {
   assert.equal(m2.status, 409);
   const m3 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "steer me", mode: "steer" } });
   assert.equal(m3.status, 202);
-  assert.deepEqual(calls.send[1].opts, { deliverAs: "steer" });
+  assert.deepEqual(calls.send[1].opts, { deliverAs: "steer", expandPromptTemplates: true });
   const m4 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "later", mode: "followUp" } });
   assert.equal(m4.status, 202);
-  assert.deepEqual(calls.send[2].opts, { deliverAs: "followUp" });
+  assert.deepEqual(calls.send[2].opts, { deliverAs: "followUp", expandPromptTemplates: true });
+
+  // Slash commands (agent still busy from the m2 test): a registered extension
+  // command runs immediately (no 409) and is echoed on the wire; prompt
+  // templates, skills, and unknown /text stay messages (409 on send-while-
+  // busy, as before).
+  {
+    const cRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
+    const cf = sseFrames(cRes);
+    assert.equal((await cf.next()).event, "hello");
+    const c5 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "/web status" } });
+    assert.equal(c5.status, 202, "extension command accepted while busy");
+    assert.deepEqual(calls.send[calls.send.length - 1], {
+      text: "/web status",
+      opts: { expandPromptTemplates: true },
+    });
+    const ev = await cf.next();
+    assert.deepEqual(ev.data, { type: "command", text: "/web status", source: "web" }, "command echo on SSE");
+    await cf.cancel();
+    assert.equal(await waitFor(() => (server as any).clients.size === 0, 2000), true, "echo stream cleaned up");
+  }
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/nope" } })).status, 409, "unknown /text while busy: 409");
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/review foo.ts" } })).status, 409, "template while busy (send): 409");
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/skill:fmt x" } })).status, 409, "skill while busy (send): 409");
+  const c6 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "/nope", mode: "steer" } });
+  assert.equal(c6.status, 202, "unknown /text queued with steer");
+  assert.deepEqual(calls.send[calls.send.length - 1].opts, { deliverAs: "steer", expandPromptTemplates: true });
 
   // bad input
   assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "  " } })).status, 400);

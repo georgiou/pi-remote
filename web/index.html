@@ -40,10 +40,17 @@ details.tool.error summary { color: var(--err); }
 details.tool .args, details.tool .result { white-space: pre-wrap; word-break: break-word; color: var(--dim); margin-top: 4px; max-height: 300px; overflow-y: auto; }
 details.tool .result .head { color: var(--text); }
 .compaction { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0; }
+.cmdline { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0; }
+.cmdline code { font-family: var(--mono); color: var(--text); }
+#cmd-list { position: absolute; left: 14px; right: 14px; bottom: calc(100% - 2px); max-width: 900px; margin: 0 auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 -6px 18px rgba(0, 0, 0, .45); overflow-y: auto; max-height: 220px; z-index: 15; }
+#cmd-list .item { display: flex; gap: 10px; align-items: baseline; padding: 6px 10px; cursor: pointer; }
+#cmd-list .item .nm { font-family: var(--mono); font-size: 13px; color: var(--accent); white-space: nowrap; }
+#cmd-list .item .ds { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cmd-list .item.sel { background: var(--bg); }
 pre.code { background: #0a0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; }
 code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-family: var(--mono); font-size: .92em; }
 .streaming-cursor::after { content: "▍"; animation: pulse 1s infinite; color: var(--accent); }
-#composer { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
+#composer { position: relative; flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
 #composer .row { max-width: 900px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
 #input { flex: 1; resize: none; min-height: 38px; max-height: 200px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font: inherit; }
 #input:focus { outline: none; border-color: var(--accent); }
@@ -79,8 +86,9 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
 </header>
 <div id="transcript"></div>
 <div id="composer">
+  <div id="cmd-list" hidden></div>
   <div class="row">
-    <textarea id="input" placeholder="Send a message… (Enter to send, Shift+Enter for newline)"></textarea>
+    <textarea id="input" placeholder="Send a message or /command… (Enter to send, Shift+Enter for newline, Tab to complete)"></textarea>
     <button id="btn-send" class="primary">Send</button>
     <button id="btn-queue" title="Queue until the agent finishes">Follow-up</button>
     <button id="btn-abort" title="Abort the current run">Stop</button>
@@ -314,6 +322,13 @@ function addCompaction(entry) {
   div.textContent = `— context compacted (${entry.tokensBefore ?? "?"} tokens before) —`;
   transcript.appendChild(div);
 }
+function addCmdLine(text) {
+  const div = document.createElement("div");
+  div.className = "cmdline";
+  div.textContent = `— command: ${text} —`;
+  transcript.appendChild(div);
+}
+
 
 function addUserMessage(message, source) {
   const div = document.createElement("div");
@@ -548,6 +563,12 @@ function onMsg(d) {
     case "input":
       if (d.source === "interactive" && d.preview) toast(`terminal: ${d.preview}`, 2500);
       break;
+    case "command":
+      addCmdLine(d.text);
+      pinBottom();
+      break;
+      if (d.source === "interactive" && d.preview) toast(`terminal: ${d.preview}`, 2500);
+      break;
     case "session_changed":
       if (d.snapshot) renderSnapshot(d.snapshot);
       toast(`session changed (${d.reason || "?"})`, 4000);
@@ -603,6 +624,69 @@ function showTokenOverlay(msg) {
 
 // ---------------------------------------------------------------- composer
 
+// ------------------------------------------- slash-command autocomplete
+// (the list comes from the snapshot's `commands`, i.e. pi.getCommands():
+//  extension commands, prompt templates, skills — what /api/message can dispatch)
+
+let cmdItems = [], cmdSel = 0;
+
+function renderCmdList() {
+  const box = $("cmd-list");
+  const m = inputEl.value.match(/^\/([^\s]*)$/); // only while the first word is typed
+  const all = Array.isArray(metaState.commands) ? metaState.commands : [];
+  const hits = m
+    ? all.filter((c) => c.name.toLowerCase().startsWith(m[1].toLowerCase())).slice(0, 8)
+    : [];
+  if (!hits.length) return hideCmdList();
+  cmdItems = hits;
+  cmdSel = 0;
+  box.textContent = "";
+  for (const c of hits) {
+    const it = document.createElement("div");
+    it.className = "item" + (c === hits[0] ? " sel" : "");
+    const nm = document.createElement("span");
+    nm.className = "nm";
+    nm.textContent = "/" + c.name;
+    it.appendChild(nm);
+    if (c.description) {
+      const ds = document.createElement("span");
+      ds.className = "ds";
+      ds.textContent = c.description;
+      it.appendChild(ds);
+    }
+    it.addEventListener("mousedown", (e) => {
+      e.preventDefault(); // keep focus in the input
+      completeCmd(c.name);
+    });
+    box.appendChild(it);
+  }
+  box.hidden = false;
+}
+
+function hideCmdList() {
+  const box = $("cmd-list");
+  box.hidden = true;
+  box.textContent = "";
+  cmdItems = [];
+  cmdSel = 0;
+}
+
+function moveCmdSel(d) {
+  if (!cmdItems.length) return;
+  cmdSel = (cmdSel + d + cmdItems.length) % cmdItems.length;
+  const items = $("cmd-list").children;
+  for (let i = 0; i < items.length; i++) items[i].classList.toggle("sel", i === cmdSel);
+}
+
+function completeCmd(name) {
+  inputEl.value = "/" + name + " ";
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + "px";
+  hideCmdList();
+  inputEl.focus();
+}
+
+
 async function sendInput(mode) {
   const text = inputEl.value;
   if (!text.trim() || stopped) return;
@@ -618,6 +702,7 @@ async function sendInput(mode) {
     }
     inputEl.value = "";
     inputEl.style.height = "auto";
+    hideCmdList();
     if (mode !== "send") toast(`queued (${mode})`);
   } catch (err) {
     toast(`Send failed: ${err.message}`);
@@ -646,6 +731,22 @@ btnStop.addEventListener("click", async () => {
   toast("web server stopped", 6000);
 });
 inputEl.addEventListener("keydown", (e) => {
+  const listOpen = !$("cmd-list").hidden;
+  if (listOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault();
+    moveCmdSel(e.key === "ArrowDown" ? 1 : -1);
+    return;
+  }
+  if (listOpen && !e.shiftKey && (e.key === "Tab" || e.key === "Enter")) {
+    e.preventDefault();
+    if (cmdItems.length) completeCmd(cmdItems[cmdSel].name);
+    return;
+  }
+  if (listOpen && e.key === "Escape") {
+    e.preventDefault();
+    hideCmdList();
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendInput(busy ? "steer" : "send");
@@ -654,6 +755,7 @@ inputEl.addEventListener("keydown", (e) => {
 inputEl.addEventListener("input", () => {
   inputEl.style.height = "auto";
   inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + "px";
+  renderCmdList();
 });
 $("token-go").addEventListener("click", () => {
   const t = $("token-input").value.trim();

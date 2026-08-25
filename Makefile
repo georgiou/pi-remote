@@ -41,7 +41,7 @@ uninstall: ## Remove the installed copy
 # (trusts project files for this run only; saves no decision). Never write
 # $(HOME)/.pi/agent/extensions/pi-remote.json here — that file is the user's
 # real config and an older e2e clobbered + deleted it.
-e2e: install ## TUI E2E, zero LLM: installed pkg → tmux pi → /web → 401/200 → /web stop
+e2e: install ## TUI E2E, zero LLM: installed pkg → tmux pi → /web → 401/200 → /web status + /web stop from the web (command dispatch)
 	@set -e; \
 	D=$$(mktemp -d "$${TMPDIR:-/tmp}/pi-remote-e2e-XXXXXX"); \
 	mkdir -p "$$D/.pi"; \
@@ -60,7 +60,21 @@ e2e: install ## TUI E2E, zero LLM: installed pkg → tmux pi → /web → 401/20
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state); \
 	if [ "$$code" != "200" ]; then echo "FAIL: expected 200 with token, got $$code"; exit 1; fi; \
 	echo "auth OK (401 without token / 200 with)"; \
-	tmux send-keys -t $(TMUX_S) "/web stop" Enter; \
+	curl -sN -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/stream > "$$D/sse.log" 2>/dev/null & \
+	SSEPID=$$!; \
+	sleep 1; \
+	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web status"}' http://127.0.0.1:$(PORT)/api/message); \
+	if [ "$$code" != "202" ]; then echo "FAIL: /web status from web: expected 202, got $$code"; exit 1; fi; \
+	sleep 1; \
+	kill $$SSEPID 2>/dev/null || true; \
+	if ! grep -q '"type":"command"' "$$D/sse.log"; then echo "FAIL: no command echo on SSE"; exit 1; fi; \
+	if ! tmux capture-pane -t $(TMUX_S) -p | grep -q "pi-remote: running"; then echo "FAIL: /web status output missing in TUI"; exit 1; fi; \
+	echo "web command dispatch OK (/web status ran in TUI + echoed on SSE)"; \
+	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web stop"}' http://127.0.0.1:$(PORT)/api/message); \
+	if [ "$$code" != "202" ]; then echo "FAIL: /web stop from web: expected 202, got $$code"; exit 1; fi; \
+	sleep 2; \
+	if ss -tln | grep -q ":$(PORT)"; then echo "FAIL: port still open after /web stop from web"; exit 1; fi; \
+	echo "e2e OK"
 	sleep 2; \
 	if ss -tln | grep -q ":$(PORT)"; then echo "FAIL: port still open after /web stop"; exit 1; fi; \
 	echo "e2e OK"

@@ -35,6 +35,7 @@ v0.2.0 adds `/web status` (URL(s) on demand — start/restart announce only the 
 | **Stale HTML after `/web stop` + `/web`** — module-level HTML cache was never dropped, so edited `web/index.html` was not served on in-process restart (contradicted AGENTS.md's documented workflow). Fix: `stop()` clears the cache | ✅ (smoke: edit → stop → start serves marker; verified to fail pre-fix) |
 | **In-flight message lost on connect** — a message streaming when the web client connected never appeared (pi commits to the session only at `message_end`, so snapshots couldn't contain it; `message_start` is a fire-once broadcast; the client drops deltas for a message whose start it missed) — it only "started working" when the next message arrived. Fix: the extension tracks the in-flight assistant partial and `snapshot()` appends it flagged `streaming`; the web renders it as a live block so deltas append and `message_end` finalizes it | ✅ (smoke: snapshot shape; `test/repro-midstream-connect.ts`: real extension + server + real web UI, two clients connecting mid-message — verified to fail pre-fix) |
 | **Hostile-client battery** (same bug class, verified safe): RST mid-body (body-reading and no-body-reading routes), garbage/truncated/unknown-method HTTP, 64 KB header (431), oversized request line (414), 2 MB body (400), RST mid-SSE + forward hammer, HEAD, 6th client (429), stop with in-flight requests, double stop — all under `uncaughtException` + `unhandledRejection` traps | ✅ (smoke) |
+| Web composer `/` commands — dispatch via `sendUserMessage({expandPromptTemplates:true})` (TUI parity; extension commands run immediately even mid-stream), autocomplete dropdown from `pi.getCommands()` in the snapshot, `command` echo wire event; built-in TUI commands stay terminal-only | ✅ (smoke + tmux E2E: `/web status` + `/web stop` sent from the web) |
 
 ### Next (finish v0.1.0)
 
@@ -56,7 +57,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 
 ### Q2 — features
 
-- ⬜ **Slash commands from web** — opt-in: detect `/cmd` in composer, dispatch via `sendUserMessage({ expandPromptTemplates: true })` or a dedicated route; list available commands in a dropdown (`pi.getCommands()`).
+- ✅ **Slash commands from web** — composer dispatches `/cmd` via `sendUserMessage({ expandPromptTemplates: true })` (TUI semantics: extension commands run immediately even while busy, skills/templates expand to messages, unknown `/text` stays literal); dropdown from `pi.getCommands()` (in the snapshot); `command` echo event on the wire; built-in TUI commands remain terminal-only.
 - ⬜ **Session actions from web** — `new session`, `rename` (`pi.setSessionName`), maybe `fork`; keep current-session-only scope for *viewing* but allow lifecycle actions.
 - ⬜ **Model/thinking control from web** — pick from `ctx.scopedModels` / set thinking level.
 - ⬜ **Read-only token** — second token type that enables state/stream but rejects message/abort/stop (for sharing a view).

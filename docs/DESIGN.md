@@ -112,6 +112,7 @@ Single file, no CDN, no framework.
   "thinkingLevel": "off|minimal|low|medium|high|xhigh|max" | null,
   "busy": false,                           // !ctx.isIdle()
   "usage": { "tokens": 0, "contextWindow": 0, "percent": 0 } | null,
+  "commands": [ { "name": "…", "description": "…" | null, "source": "extension|prompt|skill" } ],
   "entries": [
     { "kind": "message",    "id": "…", "timestamp": "…", "message": AgentMessage },
     { "kind": "compaction", "id": "…", "timestamp": "…", "summary": "…", "tokensBefore": 0 },
@@ -144,6 +145,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `session_name` | `name` | `session_info_changed` |
 | `compact` | `reason` | `session_compact` |
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
+| `command` | `text` (the /cmd line as sent), `source` ("web") | extension (a `POST /api/message` that dispatches a registered extension command) |
 | `session_changed` | `reason`, `snapshot` | extension (on rebind) |
 
 Client rule: on `hello` or `session_changed` → full re-render; `streaming` snapshot entries render as a live streaming assistant block so subsequent `message_delta` events append to it (deltas otherwise only make sense against a rendered streaming assistant block).
@@ -155,11 +157,13 @@ Client rule: on `hello` or `session_changed` → full re-render; `streaming` sna
 | `GET /` | no | 200 HTML (`Referrer-Policy: no-referrer`) | — |
 | `GET /api/state` | yes | 200 snapshot | 401 |
 | `GET /api/stream` | yes | 200 SSE | 401, 429 (>5 clients) |
-| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy), 503 (send failed, e.g. stale session during replacement) |
+| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy — except extension commands, which run immediately), 503 (send failed, e.g. stale session during replacement) |
 | `POST /api/abort` | yes | 200 | 409 (idle), 500 |
 | `POST /api/stop` | yes | 200 (server stops ~50 ms later) | 401 |
 
 Non-matching: 404; wrong method: 405.
+
+Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text, { expandPromptTemplates: true, … })`, so the web composer behaves like the TUI input — a registered **extension command** (`/web …`) is executed immediately, even while the agent is streaming (that is why the 409 busy check is skipped for it); **skill** (`/skill:name`) and **prompt template** (`/name`) references expand into a user message; unknown `/text` is sent as a literal message. pi's built-in TUI commands (`/new`, `/model`, …) are not dispatchable through this path — they are TUI-only. The dispatchable set is exposed in the snapshot's `commands` (from `pi.getCommands()`). Because an executed command commits no transcript entry, the server emits the `command` wire event so clients can show what was dispatched.
 
 ## 6. Design decisions & rationale
 
@@ -174,6 +178,7 @@ Non-matching: 404; wrong method: 405.
 8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
 9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful. CORS headers are deliberately absent on every route: the UI is same-origin, so a cross-origin page can't read the stream or send messages. (With a known token a direct request works the same way anyway — this shrinks surface, it is not the security gate.) The page is served with `Referrer-Policy: no-referrer` because the URL carries the token (`?t=`), and the web UI strips `?t=` from the URL bar via `history.replaceState` after moving it to `sessionStorage`.
 10. **Client-side markdown is DOM-built.** Tool output is untrusted (can contain attacker text); building nodes with `textContent`/`createElement` avoids XSS without a sanitizer dependency.
+11. **Slash-command parity with the TUI, not a second command channel.** The composer dispatches `/cmd` through the same `sendUserMessage({ expandPromptTemplates: true })` path as terminal input rather than a dedicated command route: one code path, pi's own semantics (immediate execution even mid-stream, template/skill expansion, unknown names as literal text), and the web can never do what the TUI cannot. The `command` echo event exists only because an executed command otherwise produces no transcript entry — it is a UI affordance, not session state.
 
 ## 7. Known limitations (v0.1.0)
 
@@ -183,7 +188,7 @@ Non-matching: 404; wrong method: 405.
 - One session only (explicit scope decision); no session picker.
 - Browser rendering verified via Playwright headless Chromium (desktop 1280×800, mobile 390×844, token overlay, thinking toggle, composer input); no real-device (touch/phone-on-tailnet) check yet.
 - No HTTPS — Tailscale traffic is unencrypted on the wire; fine for tailnets, noted in README.
-- Composer has no slash-command awareness: `sendUserMessage()` is called without `expandPromptTemplates`, so `/cmd` typed in the web composer is sent as a literal user message, never dispatched as an extension command. (Likely intentional — revisit if users expect `/commands` from the web.)
+- Web composer dispatches `/` commands (extension commands, prompt templates, skills) with TUI semantics and shows a `command` echo for executed extension commands. pi's **built-in TUI commands** (`/new`, `/model`, `/compact`, …) are terminal-only — they are not part of `pi.getCommands()` and cannot be dispatched through `sendUserMessage`.
 
 ## 8. Performance budget
 

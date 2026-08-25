@@ -19,7 +19,7 @@ tmux → pi TUI (unchanged, yours)
 ## Features
 
 - **Live mirror** — streaming assistant text + thinking, tool calls with args/results, model/thinking changes, compaction, session name
-- **Full control from the web** — send prompts, steer mid-run, queue follow-ups, abort the current run
+- **Full control from the web** — send prompts, steer mid-run, queue follow-ups, abort the current run, and run `/commands` (extension commands, prompt templates, skills) with an autocomplete dropdown
 - **Both clients at once** — web input appears in the TUI as a normal user message (with a "web" badge in the web view; the TUI shows a "message sent from web" notification)
 - **Auth** — random per-start token; the URL with token is printed on demand via `/web status` (the one-time start note shows only the port; no persistent status line). All API routes require it.
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
@@ -77,6 +77,8 @@ In any pi TUI session (e.g. inside tmux):
 | `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP (v4/v6), `0.0.0.0`, `::`, or `tailscale` (v4+v6). |
 
+
+**From the web:** type `/` in the composer — a dropdown lists the dispatchable commands (extension commands, prompt templates, skills; Enter/Tab completes). Extension commands like `/web status` run immediately — even while the agent is busy — and the TUI shows their output as usual; templates and skills expand into a message. Pi's built-in TUI commands (`/new`, `/model`, `/compact`, …) are terminal-only.
 CLI flags (auto-start on session start):
 
 ```bash
@@ -135,7 +137,7 @@ A **fixed token** is convenient for phone access — the same URL works across r
 ## How it works
 
 - The extension snapshots the session via `ctx.sessionManager.getBranch()` on connect, then forwards normalized events (`message_start/update/end`, `tool_execution_*`, `agent_*`, `model_select`, `session_*`, …) over SSE.
-- Web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` — the same path as terminal input, so both clients share one session and pi's normal queueing semantics.
+- Web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` and `expandPromptTemplates: true` — the same path as terminal input, so both clients share one session and pi's normal queueing + slash-command semantics.
 - Module-level state keeps the server alive across session replacement; on `session_start` (reason `new`/`resume`/`fork`/`reload`) the server rebinds to the new session and pushes a `session_changed` event. On quit (`session_shutdown`) it stops.
 
 ## Docs
