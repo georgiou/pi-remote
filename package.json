@@ -1,6 +1,6 @@
 {
   "name": "pi-remote",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Live web view + full control for your current pi session. In-process extension, zero runtime dependencies.",
   "keywords": [
     "pi-package"

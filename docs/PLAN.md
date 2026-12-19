@@ -6,7 +6,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Current status: unreleased, pi 1.10.0
+## Current status: v0.3.0, pi 1.10.0
 
 - ✅ Session controls: click the title to rename, confirm a new session, or fork before a user message. `/name`, `/new` and `/fork` work in the web composer. Verified in two Chromium tabs and a real pi TUI with synthetic history and no model calls.
 - ✅ Added an idle-only model and thinking-level picker. Verified scoped and unscoped choices, filtering, live two-tab and TUI updates, and mobile layout in Chromium with an isolated pi 1.10.0 session and no model calls.
