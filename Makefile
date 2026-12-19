@@ -71,8 +71,10 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	sleep 1; \
 	kill $$SSEPID 2>/dev/null || true; \
 	if ! grep -q '"type":"command"' "$$D/sse.log"; then echo "FAIL: no command echo on SSE"; exit 1; fi; \
+	grep -F '"type":"web_status"' "$$D/sse.log" | grep -Fq 'http://localhost:$(PORT)' || { echo 'FAIL: missing status result on SSE'; exit 1; }; \
+	if grep -Fq '$(TOKEN)' "$$D/sse.log"; then echo 'FAIL: token in SSE output'; exit 1; fi; \
 	if ! tmux capture-pane -t "$$S" -p | grep -q "pi-remote: running"; then echo "FAIL: /web status output missing in TUI"; exit 1; fi; \
-	echo "web command dispatch OK (/web status ran in TUI + echoed on SSE)"; \
+	echo "web command dispatch OK (/web status in TUI + token-free result on SSE)"; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web stop"}' http://127.0.0.1:$(PORT)/api/message); \
 	if [ "$$code" != "202" ]; then echo "FAIL: /web stop from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 2; \

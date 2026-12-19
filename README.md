@@ -9,8 +9,10 @@ tmux → pi TUI (unchanged, yours)
          └─ pi-remote extension
               └─ node:http server (only while running)
                    ├─ GET  /              static web UI
-                   ├─ GET  /api/state     session snapshot (JSON)
+                   ├─ GET  /api/state     full session snapshot (JSON)
+                   ├─ GET  /api/history   previous page of the current branch
                    ├─ GET  /api/stream    SSE live event stream
+                   ├─ HEAD /api/stream    check token and stream availability
                    ├─ POST /api/message   send | steer | follow-up
                    ├─ POST /api/abort     stop the current run
                    └─ POST /api/stop      stop the web server
@@ -24,7 +26,7 @@ tmux → pi TUI (unchanged, yours)
 - **Auth** — random per-start token; the URL with token is printed on demand via `/web status` (the one-time start note shows only the port; no persistent status line). All API routes require it.
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
 - **Start/stop at will** — `/web` in the TUI; `--web` flag; auto-stops on exit; survives `/new`, `/resume`, `/fork`
-- **Minimal overhead** — zero runtime dependencies (Node builtins only); no server, no timers, no event forwarding when no browser is connected
+- **Minimal overhead** — zero runtime dependencies (Node builtins only); no server until started, no preview processing when no browser is connected
 - **Session-switch safe** — open tabs stay connected across `/new`, `/resume`, `/fork`, and `/reload`. `/tree` refreshes the displayed branch. The server rejects browser sends and aborts aimed at a previous session or branch.
 
 ## Install
@@ -80,11 +82,21 @@ In any pi TUI session (e.g. inside tmux):
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP (v4/v6), `0.0.0.0`, `::`, or `tailscale` (v4+v6). |
 
 
-**From the web:** type `/` in the composer — a dropdown lists the dispatchable commands (extension commands, prompt templates, skills; Enter/Tab completes). Extension commands like `/web status` run immediately — even while the agent is busy — and the TUI shows their output as usual; templates and skills expand into a message. Pi's built-in TUI commands (`/new`, `/model`, `/compact`, …) are terminal-only.
+**From the web:** type `/` in the composer — a dropdown lists the dispatchable commands (extension commands, prompt templates, skills; Enter/Tab completes). Extension commands run immediately, even while the agent is busy. Templates and skills expand into a message. Pi's built-in TUI commands (`/new`, `/model`, `/compact`, …) are terminal-only.
+
+Run `/web status` or `/web url` in the terminal or browser to show the listening addresses and port in connected tabs. Choose **Copy URL with token** for a private link. If your browser blocks clipboard access, copy it from the dialog instead. The token stays out of the web transcript. Other extension command notifications still appear only in the terminal.
 
 While a submission is pending, you can keep typing. Enter, Send and Follow-up won't submit twice, and the reply won't erase later edits. On a session or branch switch, the tab sets aside the last unsent draft for that session. Use **Restore draft from this session** to bring it back. Drafts are kept in memory only, not saved across page reloads.
 
-The browser disables controls while disconnected and until it receives a fresh snapshot. Failed and aborted responses appear in the transcript. Scroll up to read without following new output; return to the bottom to follow it again.
+The browser disables controls while disconnected and until it receives a fresh snapshot. It retries automatically after 1–2 seconds, then at increasing randomized intervals up to 30 seconds. If the token changed, enter the new one from `/web status`.
+
+The header shortens long model IDs; hover over the metadata for the full ID. Tap the **client count** to see connected tabs. Append `&name=iPad` to a URL from `/web status` to label a tab. Labels stay in the URL and are visible to other connected clients, so don't put secrets in them. At **5/5 full**, additional tabs retry until a connection frees up.
+
+Long sessions open at the latest **100 entries**. Scroll to the top and choose **Load older messages** to prepend another page without losing your place. Pages can be slightly larger to keep tool calls with their results. Reconnecting or switching branches starts back at the newest page.
+
+Tool rows show the command, file or search pattern, even after a refresh. Expand a row marked **live** to watch the latest output from tools that report progress, such as `bash`. Previews are text-only, show the last 2,048 characters and update at most four times per second. The final result replaces the preview. Expand a completed row to inspect its arguments, output and any edit diff. If the original call is missing, the row previews the result instead.
+
+Failed and aborted responses appear in the transcript. Scroll up to read without following new output; return to the bottom to follow it again.
 
 CLI flags (`--web` starts the server once at launch):
 
@@ -141,11 +153,11 @@ Omit `token` to generate a random one on each start. For a fixed URL, use a long
 |---|---|
 | Not started (default) | Nothing. The extension only registers a command, flags, and event handlers that no-op. |
 | Running, no browser open | One idle `node:http` server (~few MB RSS, ~0 CPU). Event forwarding is skipped entirely when no client is connected. |
-| Browser open | Small per-token SSE frames (deltas only, no re-sending history); one snapshot on connect/reconnect. |
+| Browser open | One recent page on connect/reconnect, then small assistant deltas and batched tool previews. Closed tool rows don't redraw output. |
 
 ## How it works
 
-- The extension snapshots the session via `ctx.sessionManager.getBranch()` on connect, then forwards normalized events (`message_start/update/end`, `tool_execution_*`, `agent_*`, `model_select`, `session_*`, …) over SSE.
+- The extension walks back from the current leaf just far enough to fill a page, then forwards normalized events over SSE. Older pages are fetched on demand. `GET /api/state` still returns the full current branch for API clients.
 - Web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` and `expandPromptTemplates: true` — the same path as terminal input, so both clients share one session and pi's normal queueing + slash-command semantics.
 - During session replacement the server drops its old pi context, keeps browser streams open, then sends `session_changed` with the new snapshot. Session requests briefly return 503 during the switch. On quit it stops immediately; if no replacement takes over, it stops after 30 seconds.
 

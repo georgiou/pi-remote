@@ -76,6 +76,8 @@ const bridgeCtx: any = {
     getSessionId: () => sessionId,
     getSessionFile: () => "/tmp/sid-repro.jsonl",
     getBranch: () => entries,
+    getLeafEntry: () => entries.at(-1),
+    getEntry: (id: string) => entries.find((e) => e.id === id),
   },
 };
 
@@ -111,7 +113,7 @@ function emit(name: string, event: any): void {
     entries.push({
       type: "message",
       id: `e${entries.length + 1}`,
-      parentId: null,
+      parentId: entries.at(-1)?.id ?? null,
       timestamp: "t",
       message: event.message,
     });
@@ -157,6 +159,9 @@ class FakeEl {
   appendChild(c: any) {
     this.children.push(c);
     return c;
+  }
+  insertBefore(fragment: FakeEl, before: FakeEl | null) {
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, ...fragment.children);
   }
   listeners: Record<string, (event?: any) => void | Promise<void>> = {};
   addEventListener(name: string, fn: (event?: any) => void | Promise<void>) { this.listeners[name] = fn; }
@@ -219,11 +224,12 @@ class SSEClient {
 }
 
 /** Boot one web client (the real web/index.html script) in a fresh DOM. */
-function makeClient(token: string, base: string, html: string) {
+function makeClient(token: string, base: string, html: string, name = "") {
   const byId: Record<string, FakeEl> = {};
   for (const id of [
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
+    "clients", "client-count", "client-list", "btn-older",
   ]) {
     byId[id] = new FakeEl();
   }
@@ -231,10 +237,11 @@ function makeClient(token: string, base: string, html: string) {
     document: {
       getElementById: (id: string) => byId[id],
       createElement: () => new FakeEl(),
+      createDocumentFragment: () => new FakeEl(),
       createTextNode: (t: string) => ({ __text: t }),
     },
-    location: { search: `?t=${token}`, pathname: "/", hash: "" },
-    history: { replaceState: () => {} },
+    location: { search: `?t=${token}` + (name ? `&name=${encodeURIComponent(name)}` : ""), pathname: "/", hash: "" },
+    history: { replaceState: (_: unknown, _title: string, url: string) => { sandbox.cleanedUrl = url; } },
     sessionStorage: { getItem: () => null, setItem: () => {} },
     fetch: (p: string, o?: any) => fetch(new URL(p, base).href, o),
     // Must be a real constructor (client script is strict-mode `new EventSource(...)`).
@@ -249,14 +256,15 @@ function makeClient(token: string, base: string, html: string) {
     setInterval,
     clearInterval,
     console,
+    AbortSignal,
+    AbortController,
     URLSearchParams,
     URL,
   };
   vm.createContext(sandbox);
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], sandbox, { filename: "web-client.js" });
   const transcript = () => deepText(byId.transcript);
-  const close = () => vm.runInContext("stopped = true; es?.close()", sandbox);
-  return { transcript, close, byId, sandbox };
+  return { transcript, byId, sandbox };
 }
 
 // ------------------------------------------------------------------ steps
@@ -308,6 +316,99 @@ async function checkComposer(c: ReturnType<typeof makeClient>, view: string) {
   sandbox.fetch = realFetch;
 }
 
+/** Disconnect the real second tab, then drive retries without wall-clock delays. */
+async function checkReconnect({ sandbox, byId }: ReturnType<typeof makeClient>) {
+  let status = 429;
+  sandbox.fetch = (path: string, opts: RequestInit) => {
+    assert.equal(path, "/api/stream");
+    assert.equal(opts.method, "HEAD");
+    return Promise.resolve(new Response(null, { status }));
+  };
+  const timers: { fn: () => void; ms: number }[] = [];
+  sandbox.setTimeout = (fn: () => void, ms: number) => timers.push({ fn, ms });
+  sandbox.EventSource = class {
+    constructor(url: string) { assert.equal(new URL(url, "http://localhost").searchParams.get("name"), "My phone"); }
+    addEventListener(event: string, handler: Function) { if (event === "hello") sandbox.hello = handler; }
+    close() {}
+  };
+  vm.runInContext("Math.random = () => 0.5", sandbox);
+  const fail = () => vm.runInContext("es.onerror()", sandbox);
+  for (const delay of [1500, 3000, 6000, 12000, 22500, 22500]) {
+    const probe = fail();
+    for (const id of ["input", "btn-send", "btn-queue", "btn-abort", "btn-stop"]) {
+      assert.equal(byId[id].disabled, true, `${id} must disable immediately on disconnect`);
+    }
+    assert.ok(byId.clients.hidden, "don't show a stale client count");
+    await probe;
+    assert.match(byId.connection.textContent, status === 429 ? /Full/ : /reconnecting/);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, delay, "jittered exponential retry with a capped window");
+    timers.shift()!.fn();
+    assert.ok(byId.input.disabled, "opening the socket alone does not restore controls");
+    status = 503;
+  }
+  vm.runInContext("hello({data: JSON.stringify(metaState)}); Math.random = () => 0", sandbox);
+  assert.ok(!byId.input.disabled && byId.connection.hidden);
+  await fail();
+  assert.equal(timers[0].ms, 1000, "a rendered hello resets backoff");
+  timers.shift()!.fn();
+  status = 401;
+  await fail();
+  assert.equal(timers.length, 0, "bad credentials stop retries");
+  assert.ok(!byId.overlay.hidden && byId.input.disabled);
+  assert.match(byId["token-input"].placeholder, /Token rejected/);
+}
+
+async function checkHistory(c: ReturnType<typeof makeClient>) {
+  entries.length = 0;
+  for (let i = 1; i <= 220; i++) {
+    entries.push({ id: `row${i}`, parentId: i === 1 ? null : `row${i - 1}`, type: "message",
+      message: { role: "user", content: `entry-${i}.` } });
+  }
+  emit("session_tree", {});
+  await waitForText(c.transcript, "entry-220.", 2000, "long branch");
+  assert.ok(!c.transcript().includes("entry-120."));
+  const { transcript } = c.byId;
+  const older = c.byId["btn-older"];
+  assert.ok(!older.hidden && !older.disabled);
+  assert.equal(transcript.children.length, 101, "button and latest 100 entries only");
+  const first = transcript.children[1];
+  emit("message_start", { message: { role: "assistant", content: "working" } });
+  await waitForText(c.transcript, "working", 2000, "live block before paging");
+  transcript.scrollTop = 12;
+  const load = older.listeners.click();
+  assert.ok(older.disabled, "only one outstanding page request");
+  await older.listeners.click();
+  await load;
+  assert.equal(transcript.children[101], first, "prepend without rebuilding the current transcript");
+  assert.equal(transcript.scrollTop, 20012, "hold the reader's position");
+  assert.ok(c.transcript().includes("entry-21.") && !c.transcript().includes("entry-20."));
+  emit("message_update", { message: { role: "assistant", content: "working still" },
+    assistantMessageEvent: { type: "text_delta", delta: " still" } });
+  await waitForText(c.transcript, "working still", 2000, "live block survives history insertion");
+  await older.listeners.click();
+  assert.ok(older.hidden && c.transcript().includes("entry-1."));
+  assert.ok(c.transcript().indexOf("entry-20.") < c.transcript().indexOf("entry-21."));
+
+  // Late history must not cross a branch switch, even if the fetch ignores abort.
+  entries.at(-1).message.content = "back to latest";
+  emit("session_tree", {});
+  await waitForText(c.transcript, "back to latest", 2000, "new snapshot resets paging");
+  const realFetch = c.sandbox.fetch;
+  let resolve!: (r: Response) => void;
+  c.sandbox.fetch = () => new Promise<Response>((ok) => { resolve = ok; });
+  const stale = older.listeners.click();
+  entries.splice(0, entries.length, { type: "message", id: "single", parentId: null,
+    message: { role: "user", content: "short branch" } });
+  emit("session_tree", {});
+  await waitForText(c.transcript, "short branch", 2000, "switched while loading");
+  resolve(Response.json({ viewId: vm.runInContext("metaState.viewId", c.sandbox),
+    entries: [{ kind: "custom", content: "stale history" }] }));
+  await stale;
+  c.sandbox.fetch = realFetch;
+  assert.ok(older.hidden && !c.transcript().includes("stale history"));
+}
+
 async function replaceSession(reason: string) {
   await handlers.session_shutdown({ reason }, bridgeCtx);
   assert.equal(handlers.message_start, undefined);
@@ -325,7 +426,7 @@ async function main() {
   assert.ok(!started!.includes("http://"), "start note must not print the URL: " + started);
   assert.deepEqual(statuses, [], "no status-bar entry while running");
   assert.ok(started.includes(`:${PORT}`), "bare --web should honor project port");
-  assert.equal(handlers.tool_execution_update, undefined, "partial tool results cannot reach the wire");
+  assert.ok(handlers.tool_execution_update, "tool preview subscription attached");
   await webCommand("bind invalid", bridgeCtx);
   assert.match(notified.at(-1)!, /bind must be/, "invalid bind is handled without stopping pi");
   const base = `http://localhost:${PORT}`;
@@ -360,6 +461,8 @@ async function main() {
   assert.ok(c1.byId["btn-send"].disabled && c1.byId.input.disabled, "wait for hello before enabling input");
   await waitForText(c1.transcript, "hi there", 5000, "c1 initial snapshot");
   await waitForText(c1.transcript, "This", 2000, "c1 in-flight A prefix");
+  assert.equal(c1.sandbox.cleanedUrl, "/");
+  assert.equal(c1.byId["client-count"].textContent, "1 client");
   {
     const st: any = await state();
     const last = st.entries[st.entries.length - 1];
@@ -368,6 +471,26 @@ async function main() {
     assert.equal(last.message.content[0].text, "This");
     console.log("[repro] c1 sees in-flight A (snapshot) — ok");
   }
+
+  // Status is a live command result, not an agent message or a token broadcast.
+  await webCommand("status", bridgeCtx);
+  await waitForText(c1.transcript, "pi-remote: running", 2000, "web status result");
+  const status = c1.byId.transcript.children.at(-1);
+  assert.ok(status.textContent.includes(`127.0.0.1 :${PORT}`));
+  assert.ok(status.textContent.includes(base));
+  assert.ok(!c1.transcript().includes(TOKEN));
+  assert.ok(notified.at(-1)?.includes(`${base}/?t=${TOKEN}`), "terminal retains the full URL");
+  let copied = "";
+  c1.sandbox.navigator = { clipboard: { writeText: (url: string) => { copied = url; } } };
+  const copy = status.children[0].children[1];
+  await copy.listeners.click();
+  assert.equal(copied, `${base}/?t=${TOKEN}`);
+  c1.sandbox.navigator = {};
+  let manual = "";
+  c1.sandbox.window = { prompt: (_: string, url: string) => { manual = url; } };
+  await copy.listeners.click();
+  assert.equal(manual, copied, "manual copy fallback over plain HTTP");
+  assert.ok(!c1.transcript().includes(TOKEN));
 
   // 4. A keeps streaming, then ends.
   emit("message_update", {
@@ -402,8 +525,20 @@ async function main() {
     message: { role: "assistant", content: [{ type: "text", text: "This is the" }], timestamp: 4 },
     assistantMessageEvent: { type: "text_delta", delta: "This is the" },
   });
-  const c2 = makeClient(TOKEN, base, html);
+  const c2 = makeClient(TOKEN, base, html, "My phone");
   await waitForText(c2.transcript, "hi there", 5000, "c2 initial snapshot");
+  assert.equal(c2.sandbox.cleanedUrl, "/?name=My+phone", "strip only the token, not the label");
+  assert.equal(c2.byId["client-count"].textContent, "2 clients");
+  assert.ok(!c2.transcript().includes("pi-remote: running"), "status is not persisted to session history");
+  await webCommand("url", bridgeCtx);
+  await waitForText(c2.transcript, "pi-remote: running", 2000, "status alias reaches connected tabs");
+  await waitForText(() => c1.byId["client-list"].textContent, "My phone", 2000, "named tab joined");
+  const extra = await Promise.all([1, 2, 3].map(() => fetch(`${base}/api/stream?t=${TOKEN}`)));
+  await waitForText(() => c1.byId["client-count"].textContent, "5/5 full", 2000, "capacity warning");
+  assert.ok(c1.byId.clients.classList.contains("full"));
+  await Promise.all(extra.map((res) => res.body!.cancel()));
+  await waitForText(() => c1.byId["client-count"].textContent, "2 clients", 2000, "capacity recovered");
+  assert.ok(!c1.byId.clients.classList.contains("full"));
   await waitForText(c2.transcript, A_TEXT, 2000, "c2 history contains A");
   await waitForText(c2.transcript, "This is the", 2000, "c2 in-flight B prefix");
   {
@@ -458,13 +593,80 @@ async function main() {
   emit("session_info_changed", { name: "renamed" });
   await waitForText(() => c1.byId.meta.textContent, "renamed", 2000, "metadata updated");
   assert.match(c1.byId.meta.textContent, /renamed.*new\/model.*thinking:high/);
+  const provider = "https://example.test/long/provider/path/v1";
+  emit("model_select", { model: { provider, id: "distinctive-model" } });
+  emit("thinking_level_select", { level: "low" });
+  await waitForText(() => c1.byId.meta.textContent, "thinking:low", 2000, "long model metadata");
+  assert.match(c1.byId.meta.textContent, /renamed.*…\/distinctive-model.*thinking:low/);
+  assert.ok(!c1.byId.meta.textContent.includes(provider));
+  assert.ok(c1.byId.meta.title.includes(`${provider}/distinctive-model`), "hover preserves the full ID");
+  const longId = "model-" + "x".repeat(80) + "-v42";
+  emit("model_select", { model: { provider: "fake", id: longId } });
+  await waitForText(() => c1.byId.meta.textContent, "-v42", 2000, "long model suffix");
+  assert.match(c1.byId.meta.textContent, /fake\/model-…x{24}-v42/);
+  assert.ok(c1.byId.meta.title.includes(longId));
 
-  // A client connected after tool_start still gets exactly one result block.
-  const result = { role: "toolResult", toolCallId: "late", toolName: "read", content: "late result" };
-  emit("message_start", { message: result });
-  emit("message_end", { message: result });
+  // Tool results carry IDs, not arguments. Reconnect after one parallel call
+  // finishes: both the completed edit and the pending command need their inputs.
+  const tools = (c: typeof c1) => c.byId.transcript.children.filter((el) => el.className === "tool");
+  const calls = [
+    { type: "toolCall", id: "cmd", name: "bash", arguments: { command: "git status --short" } },
+    { type: "toolCall", id: "change", name: "edit", arguments: {
+      path: "web/index.html", edits: [{ oldText: "before", newText: "after" }],
+    } },
+  ];
+  emit("message_start", { message: { role: "assistant", content: [] } });
+  emit("message_end", { message: { role: "assistant", content: calls, stopReason: "toolUse" } });
+  for (const call of calls) {
+    emit("tool_execution_start", { toolCallId: call.id, toolName: call.name, args: call.arguments });
+  }
+  const finishTool = (toolCallId: string, toolName: string, text: string, details?: { diff: string }) => {
+    const message = { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text }], details };
+    emit("tool_execution_end", { toolCallId, toolName, isError: false });
+    emit("message_start", { message });
+    emit("message_end", { message });
+  };
+  const progress = (text: string) => emit("tool_execution_update", {
+    toolCallId: "cmd", partialResult: { content: [{ type: "text", text }, { type: "image", data: "private" }] },
+  });
+  progress("progress one");
+  finishTool("change", "edit", "edited successfully", { diff: "-before\n+after" });
+  await waitForText(() => String(tools(c1)[0]?.classList.contains("live")), "true", 2000, "live badge");
+  assert.ok(!c1.transcript().includes("progress one"), "closed rows don't render preview text");
+  const late = makeClient(TOKEN, base, html);
+  await waitForText(late.transcript, "edited successfully", 2000, "tool history");
+  for (const c of [c1, late]) {
+    const command = tools(c)[0];
+    command.open = true;
+    command.listeners.toggle();
+    assert.match(command.textContent, /progress one/, "latest preview survives late connection");
+  }
+  progress("progress two");
+  await waitForText(c1.transcript, "progress two", 2000, "new progress snapshot");
+  assert.ok(!c1.transcript().includes("progress one"), "replace cumulative previews, don't append them");
+  progress("must not arrive after final result");
+  finishTool("cmd", "bash", "M web/index.html");
+  for (const c of [c1, late]) {
+    await waitForText(c.transcript, "M web/index.html", 2000, "pending command completed");
+    const blocks = tools(c);
+    assert.equal(blocks.length, 2, "one block per call, not per event");
+    assert.ok(!blocks[0].classList.contains("live"));
+    assert.doesNotMatch(blocks[0].textContent, /progress|private|must not arrive/);
+    assert.equal(blocks[0].children[0].textContent, "bash · git status --short");
+    assert.match(blocks[0].children[2].textContent, /M web\/index.html/);
+    assert.equal(blocks[1].children[0].textContent, "edit · web/index.html (1 change)");
+    blocks[1].open = true;
+    blocks[1].listeners.toggle?.();
+    assert.deepEqual(JSON.parse(blocks[1].children[1].textContent), calls[1].arguments);
+    assert.match(blocks[1].children[2].textContent, /edited successfully\n-before\n\+after/);
+  }
+  vm.runInContext("disconnect()", late.sandbox);
+
+  // An orphan result must not overwrite an older call that used the same ID.
+  finishTool("cmd", "read", "late result");
   await waitForText(c1.transcript, "late result", 2000, "missed tool_start");
-  assert.equal(c1.transcript().split("late result").length, 2);
+  assert.equal(tools(c1).length, 3);
+  assert.match(tools(c1)[2].children[0].textContent, /read.*result.*late result/);
 
   // Bound the renderer test so a regression can't hang the test process.
   vm.runInContext('renderMarkdown(document.getElementById("toast"), "# Header\\r\\nBody")', c1.sandbox, { timeout: 100 });
@@ -507,16 +709,17 @@ async function main() {
   c1.byId["btn-restore"].listeners.click();
   assert.equal(c1.byId.input.value, "not sent");
 
-  const disconnect = vm.runInContext("es.onerror()", c2.sandbox);
-  for (const id of ["input", "btn-send", "btn-queue", "btn-abort", "btn-stop"]) {
-    assert.equal(c2.byId[id].disabled, true, `${id} must disable immediately on disconnect`);
-  }
-  c2.close();
-  await disconnect;
+  await waitForText(c2.transcript, "original session transcript", 2000, "second tab resumed");
+  assert.match(c1.byId["client-list"].textContent, /My phone/, "handoff preserves clients");
+  await checkReconnect(c2);
+  await waitForText(() => c1.byId["client-count"].textContent, "1 client", 2000, "named client disconnected");
+  assert.ok(!c1.byId["client-list"].textContent.includes("My phone"));
+  await checkHistory(c1);
   await c1.byId["btn-stop"].listeners.click();
   assert.equal(c1.byId["btn-stop"].disabled, true);
   await sleep(300);
   assert.equal(handlers.message_start, undefined, "HTTP stop removes event listeners");
+  assert.equal(handlers.tool_execution_update, undefined, "HTTP stop removes preview subscription");
   await replaceSession("new");
   assert.equal(handlers.message_start, undefined, "--web stays off after HTTP stop");
   await webCommand("start", bridgeCtx);
@@ -524,7 +727,7 @@ async function main() {
   await webCommand("stop", bridgeCtx);
   await replaceSession("reload");
   assert.equal(handlers.message_start, undefined, "--web stays off after command stop");
-  console.log("\n[repro] PASS — stream, errors, scroll, composer, drafts, disconnect, handoff and stop");
+  console.log("\n[repro] PASS — stream, tools, pagination, errors, scroll, composer, drafts, clients, reconnect, handoff and stop");
   process.exit(0);
 }
 

@@ -87,6 +87,8 @@ function makeBridge() {
         getSessionId: () => "sid-123",
         getSessionFile: () => "/tmp/sessions/sid-123.jsonl",
         getBranch: () => entries,
+        getLeafEntry: () => entries.at(-1),
+        getEntry: (id: string) => entries.find((e) => e.id === id),
       },
     },
   };
@@ -170,6 +172,90 @@ function sseFrames(res: Response) {
     }
   };
   return { next: nextFrame, cancel };
+}
+
+async function checkHistoryAndPreviews() {
+  const { bridge } = makeBridge();
+  const rows = new Map<string, any>();
+  function append(i: number, data: object = { type: "message", message: { role: "user", content: `line ${i}` } }) {
+    rows.set(`m${i}`, { ...data, id: `m${i}`, parentId: i ? `m${i - 1}` : null });
+  }
+  for (let i = 0; i < 10000; i++) append(i);
+  append(9897, { type: "label" });
+  append(9898, { type: "custom_message", display: true, content: [{ type: "image", data: "secret" }] });
+  // The hundredth entry from the end needs its requesting assistant too.
+  append(9899, { type: "message", message: { role: "assistant", content: [
+    { type: "toolCall", id: "t", name: "bash", arguments: { command: "echo ok" } },
+  ] } });
+  append(9900, { type: "message", message: { role: "toolResult", toolCallId: "t", content: "ok" } });
+  rows.set("other-branch", { type: "message", id: "other-branch", message: { role: "user", content: "not in view" } });
+  let reads = 0, projections = 0, leaf = "m9999";
+  bridge.ctx.sessionManager.getLeafEntry = () => rows.get(leaf);
+  bridge.ctx.sessionManager.getEntry = (id: string) => { reads++; return rows.get(id); };
+  bridge.ctx.getContextUsage = () => { projections++; return { tokens: 1 }; };
+  const server = new RemoteServer(bridge, { port: BASE_PORT + 600, bind: "127.0.0.1" });
+  const { port, token } = await server.start();
+  const base = `http://127.0.0.1:${port}`;
+  let inspected = false;
+  server.preview("idle", { get content() { inspected = true; return []; } });
+  assert.equal(inspected, false, "no partial processing when no clients are connected");
+  const stream = sseFrames(await fetch(`${base}/api/stream?t=${token}`));
+  try {
+    const { data: hello } = await stream.next();
+    assert.equal(hello.entries.length, 101);
+    assert.equal(hello.entries[0].id, "m9899");
+    assert.equal(hello.older, "m9898");
+    assert.ok(reads <= 102 && !projections, "no full branch scan or context projection for SSE");
+    const view = hello.viewId;
+    const path = `/api/history?cursor=${hello.older}`;
+    assert.equal((await req(base, path, { view })).status, 401);
+    assert.equal((await req(base, path, { token })).status, 412);
+    assert.equal((await req(base, "/api/history?cursor=other-branch", { token, view })).status, 400);
+    assert.equal((await req(base, path, { method: "POST", token, view })).status, 405);
+    append(10000);
+    leaf = "m10000";
+    const previous = await req(base, path, { token, view });
+    assert.equal(previous.status, 200);
+    assert.equal(previous.body.entries.length, 100);
+    assert.equal(previous.body.entries[0].id, "m9798");
+    assert.equal(previous.body.entries.at(-1).id, "m9898", "appends do not move the cursor");
+    assert.ok(previous.body.entries.at(-1).content[0].placeholder);
+    assert.ok(!JSON.stringify(previous.body).includes("secret"));
+    assert.ok(reads <= 205 && !projections, "paging doesn't revisit the live tail");
+    const full = (await req(base, "/api/state", { token })).body;
+    assert.equal(full.entries.length, 10000, "direct API retains the full filtered branch");
+    assert.equal(full.older, null);
+
+    // Thousands of snapshots and interleaved calls share one small text frame.
+    for (let i = 0; i < 2000; i++) server.preview("a", { content: [{ type: "text", text: `old ${i}` }] });
+    const output = { content: [{ type: "text", text: "x".repeat(100000) + "last" },
+      { type: "image", data: "secret" }], details: { token: "secret" } };
+    server.preview("a", output);
+    server.preview("b", { content: [{ type: "text", text: "\x1b[31mred\x1b[0m" }] });
+    server.preview("image", { content: [{ type: "image", data: "secret" }] });
+    server.preview("finished", output);
+    server.clearPreviews("finished");
+    const batch = (await stream.next()).data;
+    assert.deepEqual(batch, { type: "tool_preview", updates: [
+      { toolCallId: "a", text: "x".repeat(2044) + "last" }, { toolCallId: "b", text: "red" },
+    ] });
+    server.preview("a", output);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    server.preview("b", { content: [{ type: "text", text: "stale" }] });
+    server.refresh("tree");
+    const changed = (await stream.next()).data;
+    assert.equal(changed.type, "session_changed", "no duplicate preview for unchanged output");
+    assert.equal(changed.snapshot.entries.length, 100);
+    assert.deepEqual(changed.snapshot.toolPreviews, []);
+    assert.equal((await req(base, path, { token, view })).status, 412);
+    assert.equal((await req(base, path, { token, view: changed.snapshot.viewId })).status, 400);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    server.forward({ type: "turn", phase: "end" });
+    assert.equal((await stream.next()).data.type, "turn", "tree cancels pending previews");
+  } finally {
+    await stream.cancel();
+    await server.stop();
+  }
 }
 
 // -------------------------------------------------------------------- main
@@ -271,6 +357,8 @@ async function main() {
   assert.ok(bad.error);
   assert.deepEqual(bad.value, {});
 
+  await checkHistoryAndPreviews();
+
   // --- server lifecycle
   const { bridge, calls, setIdle } = makeBridge();
   assert.throws(() => new RemoteServer(bridge, { bind: "not an IP" }), /bind must be/);
@@ -295,6 +383,8 @@ async function main() {
   assert.equal(state.status, 200);
   assert.equal(state.body.sessionName, "test-session");
   assert.equal(state.body.model, "anthropic/claude-test");
+  assert.deepEqual(state.body.clients, []);
+  assert.equal(state.body.clientLimit, 5);
   assert.equal(state.body.entries.length, 4, "labels filtered out");
   const assistantEntry = state.body.entries[1];
   assert.equal(assistantEntry.message.content[1].placeholder, true, "images stripped in snapshot");
@@ -340,6 +430,12 @@ async function main() {
   assert.equal((await req(base, "/nope", { token: T })).status, 404);
   assert.equal((await req(base, "/api/message", { token: T })).status, 405);
 
+  // HEAD checks stream availability without joining or building a transcript.
+  assert.equal((await req(base, "/api/stream", { method: "HEAD" })).status, 401);
+  const probe = await req(base, "/api/stream", { method: "HEAD", token: T });
+  assert.equal(probe.status, 200);
+  assert.equal(probe.body, "");
+
   // SSE: hello frame carries snapshot
   const streamRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
   assert.equal(streamRes.status, 200);
@@ -349,6 +445,7 @@ async function main() {
   const hello = await next();
   assert.equal(hello.event, "hello");
   assert.equal(hello.data.sessionId, "sid-123");
+  assert.deepEqual(hello.data.clients, [null], "hello counts its own unnamed stream, not the HEAD probe");
   const view = hello.data.viewId;
   assert.ok(typeof view === "string" && view.length > 0);
   assert.equal(state.body.viewId, view, "snapshots of one view have the same target");
@@ -361,6 +458,19 @@ async function main() {
   assert.deepEqual(f2.data, { type: "agent", phase: "start" });
   const f3 = await next();
   assert.equal(f3.data.type, "tool_start");
+
+  // Presence is live and scoped to authenticated SSE connections. Normalize
+  // whitespace and bidi controls, then limit by code point (not UTF-16 unit).
+  const name = encodeURIComponent("  My\r\n\u202ePhone  " + "📱".repeat(40));
+  const second = sseFrames(await fetch(`${base}/api/stream?t=${T}&name=${name}`));
+  const names = [null, "My Phone " + "📱".repeat(23)];
+  const joined = await second.next();
+  assert.equal(joined.event, "hello");
+  assert.deepEqual(joined.data.clients, names);
+  assert.deepEqual((await next()).data, { type: "clients", clients: names, clientLimit: 5 });
+  assert.deepEqual((await req(base, "/api/state", { token: T })).body.clients, names);
+  await second.cancel();
+  assert.deepEqual((await next()).data, { type: "clients", clients: [null], clientLimit: 5 });
 
   // Regression (write-after-end crash): a stalled SSE client that gets
   // slow-dropped must not leave an ended response in the client set. On
@@ -506,6 +616,7 @@ async function main() {
       assert.equal(await waitFor(() => clients() === 5, 2000), true, "5 clients connected");
       const c6 = await raw(`GET /api/stream?t=${TH} HTTP/1.1\r\nhost: x\r\n\r\n`);
       assert.match(await firstLine(c6), / 429 /, "6th client rejected");
+      assert.equal((await req(baseH, "/api/stream", { method: "HEAD", token: TH })).status, 429);
       assert.equal(clients(), 5, "429'd client not registered");
       for (const s of [...socks, c6]) s.destroy();
       assert.equal(await waitFor(() => clients() === 0, 2000), true, "all clients cleaned up");
@@ -644,6 +755,7 @@ async function main() {
   assert.equal(disposed, 1);
   assert.equal((await req(base, "/api/state", { token: T })).status, 503);
   assert.equal((await req(base, "/api/stream", { token: T })).status, 503);
+  assert.equal((await req(base, "/api/stream", { method: "HEAD", token: T })).status, 503);
   assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "during handoff" } })).status, 503);
   server.rebind(bridge2);
   assert.equal(disposed, 1);

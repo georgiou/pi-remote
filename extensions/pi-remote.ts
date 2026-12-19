@@ -59,13 +59,14 @@ function announce(ctx: ExtensionContext, info: ServerInfo): void {
   note(ctx, `pi-remote started — :${info.port} (URL: /web status)`);
 }
 
-function displayUrls(info: ServerInfo): string[] {
-  const suffix = `/?t=${encodeURIComponent(info.token)}`;
-  const urls = info.binds.map((b, i) => (i === 0 ? info.url : `http://${urlHost(b)}:${info.port}`) + suffix);
+function displayUrls(info: ServerInfo) {
+  const urls: { base: string; label?: string }[] = info.binds.map((b, i) => ({
+    base: i === 0 ? info.url : `http://${urlHost(b)}:${info.port}`,
+  }));
   if (info.binds.every((b) => b === "0.0.0.0" || b === "::")) {
     const ts = detectTailscaleIps();
-    if (ts.v4) urls.unshift(`http://${urlHost(ts.v4)}:${info.port}${suffix} (tailscale)`);
-    if (ts.v6) urls.unshift(`http://${urlHost(ts.v6)}:${info.port}${suffix} (tailscale v6)`);
+    if (ts.v4) urls.unshift({ base: `http://${urlHost(ts.v4)}:${info.port}`, label: "tailscale" });
+    if (ts.v6) urls.unshift({ base: `http://${urlHost(ts.v6)}:${info.port}`, label: "tailscale v6" });
   }
   return urls;
 }
@@ -110,7 +111,13 @@ export default function (pi: ExtensionAPI) {
   function showStatus(ctx: ExtensionContext): void {
     if (!server?.isRunning) return note(ctx, "pi-remote: not running", "warning");
     const info = server.info;
-    note(ctx, `pi-remote: running — ${info.binds.join(" + ")} :${info.port}\n${displayUrls(info).join("\n")}`);
+    const text = `pi-remote: running — ${info.binds.join(" + ")} :${info.port}`;
+    const urls = displayUrls(info);
+    // Only the terminal gets the secret. Tabs already have their own token.
+    server.forward({ type: "web_status", text, urls });
+    const suffix = `/?t=${encodeURIComponent(info.token)}`;
+    const links = urls.map(({ base, label }) => base + suffix + (label ? ` (${label})` : ""));
+    note(ctx, [text, ...links].join("\n"));
   }
 
   function showConfig(ctx: ExtensionContext): void {
@@ -204,6 +211,7 @@ function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): 
   // snapshots, but forward just deltas so streaming stays linear on the wire.
   let inflight: unknown = null;
   const send = (event: Record<string, unknown>) => server.forward(event);
+  // A listener handed across /reload may predate preview support until restarted.
   const unsubscribe = [
     pi.on("session_tree", () => {
       source = undefined;
@@ -220,6 +228,7 @@ function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): 
     }),
     pi.on("agent_end", () => {
       inflight = null;
+      server.clearPreviews?.();
       send({ type: "agent", phase: "end" });
     }),
     pi.on("agent_settled", (_e, current) => send({ type: "agent", phase: "settled", busy: !current.isIdle() })),
@@ -244,13 +253,20 @@ function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): 
     }),
     pi.on("message_end", ({ message }) => {
       if (message.role === "assistant") inflight = null;
+      if (message.role === "toolResult") server.clearPreviews?.(message.toolCallId);
       send({ type: "message_end", message: sanitizeMessage(message) });
     }),
     pi.on("tool_execution_start", (e) => send({
       type: "tool_start", toolCallId: e.toolCallId, toolName: e.toolName, args: e.args,
     })),
-    // Partial tool results can include images. Only send sanitized final messages.
-    pi.on("tool_execution_end", (e) => send({ type: "tool_end", toolCallId: e.toolCallId, isError: e.isError })),
+    pi.on("tool_execution_update", (e) => {
+      // Nested tools report privately to their caller, not to the transcript.
+      if (!e.parentToolCallId) server.preview?.(e.toolCallId, e.partialResult);
+    }),
+    pi.on("tool_execution_end", (e) => {
+      server.clearPreviews?.(e.toolCallId);
+      send({ type: "tool_end", toolCallId: e.toolCallId, isError: e.isError });
+    }),
     pi.on("model_select", (e, current) => send({
       type: "model", model: `${e.model.provider}/${e.model.id}`, thinkingLevel: current.thinkingLevel ?? null,
     })),

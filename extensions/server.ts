@@ -6,8 +6,10 @@
  *
  * Routes:
  *   GET  /              static web UI (open; contains no session data)
- *   GET  /api/state     JSON snapshot of the current session (auth)
+ *   GET  /api/state     Full JSON snapshot of the current session (auth)
+ *   GET  /api/history   Previous page of the current view (auth + view header)
  *   GET  /api/stream    SSE event stream (auth). First frame: `hello` with snapshot.
+ *   HEAD /api/stream    Check auth and stream availability without a snapshot.
  *   POST /api/message   send user input: { text, mode: "send"|"steer"|"followUp" } (auth);
  *                      /<cmd> text dispatches pi commands (extension commands,
  *                      prompt templates, skills) — see handleMessage()
@@ -23,6 +25,7 @@ import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /** Live handle to the current session. Re-bound on session replacement. */
@@ -203,6 +206,35 @@ function commandFor(pi: ExtensionAPI, text: string) {
 const PORT_FALLBACK = 10;
 const MAX_CLIENTS = 5;
 const MAX_BODY = 1024 * 1024;
+const HISTORY_PAGE_SIZE = 100;
+const PREVIEW_CHARS = 2048;
+const PREVIEW_INTERVAL_MS = 250;
+const MAX_PREVIEWS = 8;
+
+/** Partial results are snapshots, not deltas. Never retain an image, details,
+ * arguments or the whole partial; only inspect a bounded tail of text blocks. */
+function previewSource(partial: unknown): string {
+  const content = (partial as { content?: unknown })?.content;
+  if (!Array.isArray(content)) return "";
+  let tail = "";
+  const first = Math.max(0, content.length - 16);
+  for (let i = content.length - 1; i >= first && tail.length < PREVIEW_CHARS; i--) {
+    const block = content[i];
+    const text = block?.type === "text" ? block.text : undefined;
+    if (typeof text !== "string") continue;
+    // Bash sends a growing string. Slicing each intermediate value can force
+    // V8 to flatten it in full. Keep just the latest reference until flush.
+    if (!tail && text.length >= PREVIEW_CHARS && text.length <= 65536) return text;
+    tail = text.slice(tail.length - PREVIEW_CHARS) + tail;
+  }
+  return tail;
+}
+
+/** Optional display labels, not identities. Keep each on one bounded line. */
+function clientName(name: string | null): string | null {
+  const clean = name?.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
+  return clean ? [...clean].slice(0, 32).join("") : null;
+}
 
 let htmlCache: string | undefined;
 function loadHtml(): string {
@@ -222,10 +254,13 @@ export class RemoteServer {
   readonly info: ServerInfo;
   /** One http server per bound address (dual-stack tailscale / loopback). */
   private httpServers: Server[] = [];
-  private clients = new Set<ServerResponse>();
-  /** Consecutive slow (backpressured) writes per SSE client, for stalled-client detection. */
-  private slowClients = new WeakMap<ServerResponse, number>();
+  private clients = new Map<ServerResponse, { name: string | null; slowWrites: number }>();
   private bridge?: Bridge;
+  // Only cursors issued while walking the current branch are valid. getEntry()
+  // alone would also allow arbitrary IDs from abandoned branches.
+  private historyCursors = new Set<string>();
+  private previews = new Map<string, { pending?: string; sent?: string }>();
+  private previewTimer?: NodeJS.Timeout;
   // Target for browser actions. A branch switch does not change pi's session ID.
   private viewId = randomUUID();
   private running = false;
@@ -267,6 +302,8 @@ export class RemoteServer {
   detach(): void {
     this.bridge?.dispose?.();
     this.bridge = undefined;
+    this.historyCursors.clear();
+    this.clearPreviews();
     htmlCache = undefined;
   }
 
@@ -277,8 +314,12 @@ export class RemoteServer {
   }
 
   refresh(reason: string): void {
-    if (reason === "tree") this.viewId = randomUUID();
-    if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot() });
+    if (reason === "tree") {
+      this.viewId = randomUUID();
+      this.historyCursors.clear();
+      this.clearPreviews();
+    }
+    if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot(HISTORY_PAGE_SIZE) });
   }
 
   /** One node:http server listening on (port, addr). Rejects on listen errors. */
@@ -360,7 +401,7 @@ export class RemoteServer {
     this.info.url = `http://${host}:${bound}`;
     this.running = true;
     this.pingTimer = setInterval(() => {
-      for (const res of this.clients) {
+      for (const res of this.clients.keys()) {
         try {
           res.write(": ping\n\n");
         } catch {
@@ -377,7 +418,7 @@ export class RemoteServer {
     this.running = false;
     this.detach();
     if (this.pingTimer) clearInterval(this.pingTimer);
-    for (const res of this.clients) {
+    for (const res of this.clients.keys()) {
       try {
         res.end();
       } catch {
@@ -400,72 +441,116 @@ export class RemoteServer {
   }
 
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
-  forward(event: Record<string, unknown>): void {
+  forward(event: Record<string, unknown>, except?: ServerResponse): void {
     if (!this.running || this.clients.size === 0) return;
     // A third-party tool can supply non-serializable arguments. Never let
     // a web client interrupt pi's event dispatch.
     const data = safe(() => JSON.stringify(event));
     if (!data) return;
     const frame = `event: msg\ndata: ${data}\n\n`;
-    for (const res of this.clients) {
+    for (const [res, client] of this.clients) {
+      if (res === except) continue;
       try {
         // Honor backpressure: a stalled client is dropped (it auto-reconnects
         // and re-snapshots) instead of buffering unboundedly in process memory.
         if (!res.write(frame)) {
-          const slow = (this.slowClients.get(res) ?? 0) + 1;
-          this.slowClients.set(res, slow);
-          if (slow >= 3) {
+          if (++client.slowWrites >= 3) {
             // Drop NOW, not on 'close': a keep-alive socket stays open past
             // res.end(), so the response would linger in the set and the next
             // forward() would write to an ended response — on Node 22 that
             // emits an unhandled async 'error' (ERR_STREAM_WRITE_AFTER_END)
             // that kills pi.
-            this.clients.delete(res);
+            this.removeClient(res);
             res.end();
           }
         } else {
-          this.slowClients.delete(res);
+          client.slowWrites = 0;
         }
       } catch {
-        /* ignore */
+        this.removeClient(res);
+        res.destroy();
       }
     }
   }
 
-  /** Current session snapshot for initial page load / reconnects. */
-  snapshot(): Record<string, unknown> {
-    if (!this.bridge) throw new Error("session unavailable");
-    const { pi, ctx, inflight: getInflight } = this.bridge;
+  /** One trailing-edge timer for all tools, and no work when nobody is watching. */
+  preview(id: string, partial: unknown): void {
+    if (!this.clients.size || !this.bridge || !id) return;
+    let slot = this.previews.get(id);
+    if (!slot && this.previews.size >= MAX_PREVIEWS) return;
+    const source = safe(() => previewSource(partial));
+    if (!source) return;
+    if (!slot) {
+      slot = {};
+      this.previews.set(id, slot);
+    }
+    slot.pending = source;
+    if (this.previewTimer) return;
+    this.previewTimer = setTimeout(() => {
+      this.previewTimer = undefined;
+      const updates = [];
+      for (const [toolCallId, slot] of this.previews) {
+        if (!slot.pending) continue;
+        // Copy the small slice so a quiet tool cannot pin its entire output.
+        const tail = slot.pending.slice(-PREVIEW_CHARS);
+        const text = stripVTControlCharacters(Buffer.from(tail).toString());
+        slot.pending = undefined;
+        if (!text || text === slot.sent) continue;
+        slot.sent = text;
+        updates.push({ toolCallId, text });
+      }
+      if (updates.length) this.forward({ type: "tool_preview", updates });
+    }, PREVIEW_INTERVAL_MS);
+    this.previewTimer.unref();
+  }
+
+  clearPreviews(id?: string): void {
+    if (id === undefined) this.previews.clear();
+    else this.previews.delete(id);
+    if (!this.previews.size && this.previewTimer) {
+      clearTimeout(this.previewTimer);
+      this.previewTimer = undefined;
+    }
+  }
+
+  /** Walk parent pointers instead of materializing the entire branch. The
+   * cursor points to the next older displayable entry, unaffected by appends. */
+  private history(sm: ExtensionContext["sessionManager"], limit: number, cursor?: string) {
     const entries: unknown[] = [];
-    try {
-      for (const entry of ctx.sessionManager.getBranch()) {
+    let older: string | null = null;
+    let needsCall = false;
+    let entry = cursor ? sm.getEntry(cursor) : sm.getLeafEntry();
+    while (entry) {
+      const { id, timestamp, parentId } = entry;
+      if (entry.type === "message" || entry.type === "compaction" || (entry.type === "custom_message" && entry.display)) {
+        // Include the assistant that requested a batch of parallel tools. Keep
+        // a hard ceiling even for damaged history containing only results.
+        if (entries.length >= limit && (!needsCall || entries.length >= 2 * limit)) {
+          this.historyCursors.add(id);
+          older = id;
+          break;
+        }
         if (entry.type === "message") {
-          entries.push({
-            kind: "message",
-            id: entry.id,
-            timestamp: entry.timestamp,
-            message: sanitizeMessage(entry.message),
-          });
+          const { role } = entry.message;
+          if (role === "toolResult") needsCall = true;
+          else if (role === "assistant" || role === "user") needsCall = false;
+          entries.push({ kind: "message", id, timestamp, message: sanitizeMessage(entry.message) });
         } else if (entry.type === "compaction") {
-          entries.push({
-            kind: "compaction",
-            id: entry.id,
-            timestamp: entry.timestamp,
-            summary: entry.summary,
-            tokensBefore: entry.tokensBefore,
-          });
-        } else if (entry.type === "custom_message" && entry.display) {
-          entries.push({
-            kind: "custom",
-            id: entry.id,
-            timestamp: entry.timestamp,
-            content: stripImages(entry.content),
-          });
+          entries.push({ kind: "compaction", id, timestamp, summary: entry.summary, tokensBefore: entry.tokensBefore });
+        } else {
+          entries.push({ kind: "custom", id, timestamp, content: stripImages(entry.content) });
         }
       }
-    } catch {
-      /* sessionManager not ready */
+      entry = parentId ? sm.getEntry(parentId) : undefined;
     }
+    return { entries: entries.reverse(), older };
+  }
+
+  /** SSE uses a bounded first page. Direct /api/state clients retain full history. */
+  snapshot(limit = Infinity): Record<string, unknown> {
+    if (!this.bridge) throw new Error("session unavailable");
+    const { pi, ctx, inflight: getInflight } = this.bridge;
+    const { entries, older } = safe(() => this.history(ctx.sessionManager, limit)) ?? { entries: [], older: null };
     // Append the in-flight assistant message: it is not in getBranch() yet
     // (pi commits at message_end) and its message_start already went out —
     // without this, a client connecting mid-stream would miss the message
@@ -477,6 +562,7 @@ export class RemoteServer {
     const model = ctx.model;
     return {
       viewId: this.viewId,
+      ...this.clientInfo(),
       sessionId: safe(() => ctx.sessionManager.getSessionId()) ?? null,
       sessionFile: safe(() => ctx.sessionManager.getSessionFile()) ?? null,
       sessionName: safe(() => pi.getSessionName()) ?? null,
@@ -484,7 +570,10 @@ export class RemoteServer {
       model: model ? `${model.provider}/${model.id}` : null,
       thinkingLevel: ctx.thinkingLevel ?? null,
       busy: safe(() => !ctx.isIdle()) ?? false,
-      usage: safe(() => ctx.getContextUsage()) ?? null,
+      // Pi's context estimator itself walks and projects the full branch.
+      usage: older ? null : safe(() => ctx.getContextUsage()) ?? null,
+      older,
+      toolPreviews: Array.from(this.previews, ([toolCallId, slot]) => ({ toolCallId, text: slot.sent })).filter((p) => p.text),
       // Dispatchable slash commands for the web composer's dropdown.
       commands: pi.getCommands().map((c) => ({
         name: c.name,
@@ -539,9 +628,23 @@ export class RemoteServer {
         this.json(res, 200, this.snapshot());
         return;
       }
-      case "/api/stream": {
+      case "/api/history": {
         if (req.method !== "GET") return this.notAllowed(res);
-        this.addClient(res);
+        if (view !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
+        const cursor = url.searchParams.get("cursor");
+        if (!cursor || !this.historyCursors.has(cursor)) return this.json(res, 400, { error: "invalid history cursor" });
+        res.setHeader("cache-control", "no-store");
+        this.json(res, 200, { viewId: this.viewId, ...this.history(bridge.ctx.sessionManager, HISTORY_PAGE_SIZE, cursor) });
+        return;
+      }
+      case "/api/stream": {
+        if (req.method !== "GET" && req.method !== "HEAD") return this.notAllowed(res);
+        if (this.clients.size >= MAX_CLIENTS) return this.json(res, 429, { error: "too many clients" });
+        if (req.method === "HEAD") {
+          res.writeHead(200, { "cache-control": "no-store" }).end();
+          return;
+        }
+        this.addClient(res, clientName(url.searchParams.get("name")));
         return;
       }
       case "/api/message": {
@@ -634,30 +737,38 @@ export class RemoteServer {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  private addClient(res: ServerResponse): void {
-    if (this.clients.size >= MAX_CLIENTS) {
-      this.json(res, 429, { error: "too many clients" });
-      return;
-    }
-    // No CORS headers: the UI is same-origin, so cross-origin pages cannot
-    // read the stream or send messages.
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache, no-transform",
-      connection: "keep-alive",
-    });
-    // Safety net for writes after the client went away (async 'error' on
-    // Node 22, see above): instead of crashing pi, drop the client — it
-    // auto-reconnects and re-snapshots.
-    res.on("error", () => this.clients.delete(res));
-    res.on("close", () => this.clients.delete(res));
+  private clientInfo() {
+    return { clients: Array.from(this.clients.values(), (client) => client.name), clientLimit: MAX_CLIENTS };
+  }
+
+  private removeClient(res: ServerResponse): void {
+    if (!this.clients.delete(res)) return;
+    if (!this.clients.size) return this.clearPreviews();
+    // A slow client can drop mid-broadcast. Finish that frame before sending
+    // the updated list so a stale list can never arrive after the new one.
+    queueMicrotask(() => this.forward({ type: "clients", ...this.clientInfo() }));
+  }
+
+  private addClient(res: ServerResponse, name: string | null): void {
+    // Include this stream in its own hello. Only announce it to the other
+    // clients once the snapshot has serialized and the write succeeded.
+    this.clients.set(res, { name, slowWrites: 0 });
+    const drop = () => this.removeClient(res);
+    res.on("error", drop);
+    res.on("close", drop);
     try {
-      res.write("retry: 2000\n\n");
-      res.write(`event: hello\ndata: ${JSON.stringify(this.snapshot())}\n\n`);
-    } catch {
-      /* ignore */
+      const hello = JSON.stringify(this.snapshot(HISTORY_PAGE_SIZE));
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+      });
+      res.write(`retry: 2000\n\nevent: hello\ndata: ${hello}\n\n`);
+    } catch (err) {
+      this.clients.delete(res);
+      throw err;
     }
-    this.clients.add(res);
+    this.forward({ type: "clients", ...this.clientInfo() }, res);
   }
 
   private json(res: ServerResponse, status: number, body: unknown): void {

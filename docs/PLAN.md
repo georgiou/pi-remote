@@ -8,6 +8,12 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Current status: unreleased, pi 1.10.0
 
+- ✅ `/web status` and `/web url` show listening addresses in connected tabs. Private URLs are assembled locally on copy, not broadcast on SSE.
+- ✅ Paged long branches and added low-CPU live tool previews. Chromium checks with 10,000 entries fetched 100 on connect and preserved the reader's position when prepending history. A burst of 5,000 updates produced one preview batch.
+- ✅ Centered tool rows with the transcript and restored commands, paths and edit details for history and mid-tool connections. Live and replayed results match their calls by ID.
+- ✅ Shortened long model IDs in the web header, added labeled client counts and capped reconnect backoff. Verified in Chromium at 320, 390 and 1280 px, including a sixth tab joining after a slot freed up and recovery after token rotation.
+- ✅ Prevented duplicate sends and lost edits, isolated drafts by session, and added `viewId` checks for stale browser sends and aborts (including `/tree`). Controls wait for the SSE snapshot and disable on disconnect.
+- ✅ Recovered late-started streams from partials and final messages, displayed errors and cancellations, and fixed scroll following for large messages. `--web` now starts only at launch; stopping survives session replacement.
 - ✅ Typed subscriptions with cleanup on stop, bounded listener handoff across `/reload` and session replacement, `/tree` snapshot refresh. `make e2e` verifies `/new` and `/reload` on one SSE connection.
 - ✅ Fixed rejected restart/bind promises, bare `--web` port precedence, and project configuration: trusted projects can override **only the port**. Move fixed tokens and bind addresses to global settings.
 - ✅ Dropped unsanitized tool updates. Fixed CRLF markdown hangs, missing late tool results, stale metadata, and false success on failed stop requests. Verified with `make test`, `make check` and Chromium desktop/mobile.
@@ -53,12 +59,12 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 
 ### Q1 — polish (small, high value)
 
-- ⬜ **Truncate model name** in web header + TUI status bar (URL-style provider ids are long).
-- ⬜ **Reconnect backoff** — currently fixed 2 s; add jittered exponential backoff + "reconnecting…" indicator.
-- ⬜ **Multi-tab awareness** — label clients (e.g. `?name=iPad`), show connected-client count in header; warn on N=5.
+- ✅ **Truncate model name** in the web header, keeping the full ID on hover. No pi-remote TUI status bar since v0.2.0.
+- ✅ **Reconnect backoff** — jittered exponential delays up to 30 s, with a status indicator and a lightweight auth/capacity probe.
+- ✅ **Multi-tab awareness** — optional `?name=iPad` labels, expandable live count, warning at five clients and automatic retries for waiting tabs.
 - ⬜ **Image upload** in composer (base64 → `sendUserMessage` image content); render inbound images (currently placeholder).
-- ⬜ **Tool streaming preview** — consider a sanitized, size-limited preview in tool `<details>` (currently final-only).
-- ⬜ **Virtualize long transcripts** — 10k+ message sessions render fully today; add a simple windowing or "load last N + expand older" for large branches.
+- ✅ **Tool streaming preview** — text-only tails in expandable rows, batched at most four times per second. No preview work without viewers.
+- ✅ **Long transcripts** — newest 100 entries on connect, previous pages on demand via **Load older messages**. Direct `/api/state` still returns the full branch.
 - ⬜ **Theme** — respect `prefers-color-scheme` (dark today only).
 
 ### Q2 — features
