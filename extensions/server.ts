@@ -20,6 +20,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
+import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -36,6 +37,8 @@ export interface Bridge {
    * (its `message_start` was already broadcast and is not replayed).
    */
   inflight?: () => unknown | null | undefined;
+  /** Unsubscribe the session's event handlers on stop or replacement. */
+  dispose?: () => void;
 }
 
 export interface ServerOptions {
@@ -99,7 +102,7 @@ export const DEFAULT_PORT = 4173;
 /** Coerce a configured/supplied port to a valid positive int port, or undefined. */
 export function normalizePort(p: unknown): number | undefined {
   const n = typeof p === "string" ? Number(p) : p;
-  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined;
 }
 
 /** pi-remote config (all keys optional; see docs for paths). */
@@ -128,10 +131,18 @@ export function readConfigFile(p: string): ConfigFileRead {
     return { value: {}, missing: true };
   }
   try {
-    return { value: JSON.parse(raw) as Partial<RemoteConfig>, missing: false };
-  } catch (e: any) {
-    console.error(`[pi-remote] could not parse ${p}: ${e?.message ?? e}`);
-    return { value: {}, missing: false, error: String(e?.message ?? e) };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+    const value: RemoteConfig = {};
+    const port = normalizePort(parsed.port);
+    if (port !== undefined) value.port = port;
+    if (typeof parsed.bind === "string" && parsed.bind) value.bind = parsed.bind;
+    if (typeof parsed.token === "string" && parsed.token.length >= 8) value.token = parsed.token;
+    return { value, missing: false };
+  } catch {
+    // JSON.parse errors can include snippets of the secret token.
+    console.error(`[pi-remote] invalid config: ${p}`);
+    return { value: {}, missing: false, error: "expected a JSON object" };
   }
 }
 
@@ -139,12 +150,14 @@ export function readConfigFile(p: string): ConfigFileRead {
  * Read and merge pi-remote config files.
  *
  * `paths.global` and `paths.project` are plain file paths; the caller decides
- * which exist and whether the project one is trusted. Project wins per-key.
- * Missing files are ignored; unparseable files warn and are ignored.
+ * which exist and whether the project one is trusted. Pi can auto-trust a
+ * directory with only this file, so only the port may come from a project.
  */
 export function loadConfig(paths: { global?: string; project?: string }): RemoteConfig {
   const read = (p?: string): Partial<RemoteConfig> => (p ? readConfigFile(p).value : {});
-  return { ...read(paths.global), ...read(paths.project) };
+  const global = read(paths.global);
+  const port = read(paths.project).port;
+  return port === undefined ? global : { ...global, port };
 }
 
 /**
@@ -180,19 +193,18 @@ export function safe<T>(fn: () => T): T | undefined {
 /**
  * Resolve the slash command in `/<name> …` text against pi's dispatchable
  * commands (extension commands, prompt templates, skills — pi.getCommands()).
- * undefined when the text is not a command or pi doesn't expose the list.
+ * Pi separates the command from its arguments at the first literal space.
  */
-function commandFor(pi: ExtensionAPI, text: string): { name: string; description?: string; source: string } | undefined {
-  const name = text.slice(1).split(/\s/, 1)[0];
-  if (!name) return undefined;
-  return safe(() => pi.getCommands())?.find((c) => c.name === name);
+function commandFor(pi: ExtensionAPI, text: string) {
+  const name = text.slice(1).split(" ", 1)[0];
+  return pi.getCommands().find((c) => c.name === name);
 }
 
 const PORT_FALLBACK = 10;
 const MAX_CLIENTS = 5;
 const MAX_BODY = 1024 * 1024;
 
-let htmlCache: string | null | undefined;
+let htmlCache: string | undefined;
 function loadHtml(): string {
   if (htmlCache !== undefined) return htmlCache;
   try {
@@ -213,7 +225,7 @@ export class RemoteServer {
   private clients = new Set<ServerResponse>();
   /** Consecutive slow (backpressured) writes per SSE client, for stalled-client detection. */
   private slowClients = new WeakMap<ServerResponse, number>();
-  private bridge: Bridge;
+  private bridge?: Bridge;
   private running = false;
   private pingTimer?: ReturnType<typeof setInterval>;
 
@@ -227,6 +239,7 @@ export class RemoteServer {
       binds = [ts.v4, ts.v6].filter((x): x is string => x !== undefined);
       if (binds.length === 0) binds = ["127.0.0.1"];
     } else if (opts.bind) {
+      if (!isIP(opts.bind)) throw new Error("bind must be an IPv4 or IPv6 address or tailscale");
       binds = [opts.bind];
     } else {
       // Loopback by default — even when Tailscale is present. Tailnet
@@ -248,9 +261,20 @@ export class RemoteServer {
     return this.running;
   }
 
-  /** Point the server at a new session (session replacement). */
+  /** Keep SSE connections, but never retain a stale pi context during handoff. */
+  detach(): void {
+    this.bridge?.dispose?.();
+    this.bridge = undefined;
+    htmlCache = undefined;
+  }
+
   rebind(bridge: Bridge): void {
+    this.detach();
     this.bridge = bridge;
+  }
+
+  refresh(reason: string): void {
+    if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot() });
   }
 
   /** One node:http server listening on (port, addr). Rejects on listen errors. */
@@ -298,6 +322,7 @@ export class RemoteServer {
     let bound: number | undefined;
     outer: for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
       const port = this.info.port + offset;
+      if (port > 65535) break;
       try {
         for (const addr of this.info.binds) servers.push(await this.listenOne(addr, port));
       } catch (err: any) {
@@ -318,7 +343,7 @@ export class RemoteServer {
     }
     if (bound === undefined) {
       throw new Error(
-        `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${this.info.port + PORT_FALLBACK}`,
+        `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${Math.min(65535, this.info.port + PORT_FALLBACK)}`,
       );
     }
     this.httpServers = servers;
@@ -346,10 +371,7 @@ export class RemoteServer {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
-    // Drop the HTML cache so /web stop + /web serves an edited
-    // web/index.html within the same pi process (module-level cache would
-    // otherwise survive restarts until the process itself exits).
-    htmlCache = undefined;
+    this.detach();
     if (this.pingTimer) clearInterval(this.pingTimer);
     for (const res of this.clients) {
       try {
@@ -376,7 +398,11 @@ export class RemoteServer {
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
   forward(event: Record<string, unknown>): void {
     if (!this.running || this.clients.size === 0) return;
-    const frame = `event: msg\ndata: ${JSON.stringify(event)}\n\n`;
+    // A third-party tool can supply non-serializable arguments. Never let
+    // a web client interrupt pi's event dispatch.
+    const data = safe(() => JSON.stringify(event));
+    if (!data) return;
+    const frame = `event: msg\ndata: ${data}\n\n`;
     for (const res of this.clients) {
       try {
         // Honor backpressure: a stalled client is dropped (it auto-reconnects
@@ -404,7 +430,8 @@ export class RemoteServer {
 
   /** Current session snapshot for initial page load / reconnects. */
   snapshot(): Record<string, unknown> {
-    const { pi, ctx } = this.bridge;
+    if (!this.bridge) throw new Error("session unavailable");
+    const { pi, ctx, inflight: getInflight } = this.bridge;
     const entries: unknown[] = [];
     try {
       for (const entry of ctx.sessionManager.getBranch()) {
@@ -439,7 +466,7 @@ export class RemoteServer {
     // (pi commits at message_end) and its message_start already went out —
     // without this, a client connecting mid-stream would miss the message
     // entirely (deltas alone are orphaned without the start).
-    const inflight = safe(() => this.bridge.inflight?.()) ?? null;
+    const inflight = getInflight?.();
     if (inflight && (inflight as Record<string, unknown>).role === "assistant") {
       entries.push({ kind: "message", streaming: true, message: sanitizeMessage(inflight) });
     }
@@ -454,7 +481,7 @@ export class RemoteServer {
       busy: safe(() => !ctx.isIdle()) ?? false,
       usage: safe(() => ctx.getContextUsage()) ?? null,
       // Dispatchable slash commands for the web composer's dropdown.
-      commands: (safe(() => pi.getCommands()) ?? []).map((c) => ({
+      commands: pi.getCommands().map((c) => ({
         name: c.name,
         description: c.description ?? null,
         source: c.source,
@@ -485,6 +512,16 @@ export class RemoteServer {
       return;
     }
 
+    // Stop is also available during session handoff.
+    if (url.pathname === "/api/stop") {
+      if (req.method !== "POST") return this.notAllowed(res);
+      this.json(res, 200, { ok: true, stopping: true });
+      setTimeout(() => void this.stop(), 50);
+      return;
+    }
+    const bridge = this.bridge;
+    if (!bridge) return this.json(res, 503, { error: "session changing" });
+
     switch (url.pathname) {
       case "/api/state": {
         if (req.method !== "GET") return this.notAllowed(res);
@@ -498,28 +535,20 @@ export class RemoteServer {
       }
       case "/api/message": {
         if (req.method !== "POST") return this.notAllowed(res);
-        await this.handleMessage(req, res);
+        await this.handleMessage(req, res, bridge);
         return;
       }
       case "/api/abort": {
         if (req.method !== "POST") return this.notAllowed(res);
-        const idle = safe(() => this.bridge.ctx.isIdle());
+        const idle = safe(() => bridge.ctx.isIdle());
         if (idle === undefined) return this.json(res, 500, { error: "session context unavailable" });
         if (idle) return this.json(res, 409, { error: "agent is idle" });
         try {
-          this.bridge.ctx.abort();
+          bridge.ctx.abort();
           this.json(res, 200, { ok: true });
         } catch (err: any) {
           this.json(res, 500, { error: String(err?.message ?? err) });
         }
-        return;
-      }
-      case "/api/stop": {
-        if (req.method !== "POST") return this.notAllowed(res);
-        this.json(res, 200, { ok: true, stopping: true });
-        setTimeout(() => {
-          void this.stop();
-        }, 50);
         return;
       }
       default:
@@ -527,7 +556,7 @@ export class RemoteServer {
     }
   }
 
-  private async handleMessage(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleMessage(req: IncomingMessage, res: ServerResponse, bridge: Bridge): Promise<void> {
     let body: any;
     try {
       body = JSON.parse(await readBody(req));
@@ -541,7 +570,8 @@ export class RemoteServer {
       this.json(res, 400, { error: "text is required" });
       return;
     }
-    const { pi, ctx } = this.bridge;
+    if (bridge !== this.bridge) return this.json(res, 503, { error: "session changed" });
+    const { pi, ctx } = bridge;
     // Slash-command dispatch (TUI parity): with expandPromptTemplates set, pi
     // runs a registered extension command immediately — even while streaming;
     // /skill: and /template names expand to a user message; unknown /text

@@ -6,7 +6,13 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Current status: v0.2.0 (tagged)
+## Current status: unreleased, pi 1.10.0
+
+- ✅ Typed subscriptions with cleanup on stop, bounded listener handoff across `/reload` and session replacement, `/tree` snapshot refresh. `make e2e` verifies `/new` and `/reload` on one SSE connection.
+- ✅ Fixed rejected restart/bind promises, bare `--web` port precedence, and project configuration: trusted projects can override **only the port**. Move fixed tokens and bind addresses to global settings.
+- ✅ Dropped unsanitized tool updates. Fixed CRLF markdown hangs, missing late tool results, stale metadata, and false success on failed stop requests. Verified with `make test`, `make check` and Chromium desktop/mobile.
+
+### Previous release: v0.2.0 (tagged)
 
 v0.2.0 adds `/web status` (URL(s) on demand — start/restart announce only the port, no persistent status-bar entry), fixes the `--web-bind` flag default (was v4-loopback-only, now falls through to the documented loopback v4+v6 default), and simplifies server/extension/web internals (DRY: `normalizePort`/`safe`/`listenOne`/`startFresh`/`trackInflight`, web `applyToolResult`/`renderStreamThink`). E2E now uses a per-run scratch dir with a test-only **project** config (never the user's global config). Annotated tag `v0.2.0` on `main` (2026-08-21); no git remote yet — push + git-install path (`pi install git:…@v0.2.0`) pending a remote. All verification so far used **zero LLM calls** (2-slot local engine — see `AGENTS.md` constraint #2).
 
@@ -15,8 +21,8 @@ v0.2.0 adds `/web status` (URL(s) on demand — start/restart announce only the 
 | In-process extension, zero runtime deps | ✅ |
 | `/web` start/stop/restart/status/url/bind in TUI (start/restart announce port only, no status-bar entry; URL(s) on demand via `status`, alias `url`) | ✅ (tmux E2E) |
 | `--web` / `--web-port` / `--web-bind` flags | ✅ (fixed: `--web-bind`'s registered default was `"127.0.0.1"`, so bare `pi --web` bound v4-loopback only — deviating from the documented v4+v6 default that `/web` used. Default is now `""` (→ server default) and `pi --web` matches `/web`) |
-| Token auth (random per start + fixed via global/project config) | ✅ (smoke + E2E) |
-| pi-convention config paths (`~/.pi/agent/extensions/` + trusted `<cwd>/.pi/`, project overrides global) | ✅ (smoke + E2E merge test) |
+| Token auth (random per start + fixed via global config) | ✅ (smoke + E2E) |
+| pi-convention config paths (`~/.pi/agent/extensions/` + trusted `<cwd>/.pi/`, project port overrides global port) | ✅ (smoke + E2E merge test) |
 | `/web config` read-only provenance display (no command writes config — by convention) | ✅ (tmux E2E) |
 | Loopback default + Tailscale auto-detect bind | ✅ (smoke + tmux E2E on tailscale0: binds only to the 100.x IP, `/api/state` 200 via that IP, URL printed in TUI) |
 | Tailscale dual-stack listen (v4 + v6, same port) + explicit v6 literal bind + bracketed URLs | ✅ (smoke + tmux E2E) |
@@ -51,7 +57,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 - ⬜ **Reconnect backoff** — currently fixed 2 s; add jittered exponential backoff + "reconnecting…" indicator.
 - ⬜ **Multi-tab awareness** — label clients (e.g. `?name=iPad`), show connected-client count in header; warn on N=5.
 - ⬜ **Image upload** in composer (base64 → `sendUserMessage` image content); render inbound images (currently placeholder).
-- ⬜ **Tool streaming preview** — surface `tool_update.partialResult` live in the tool `<details>` (currently final-only).
+- ⬜ **Tool streaming preview** — consider a sanitized, size-limited preview in tool `<details>` (currently final-only).
 - ⬜ **Virtualize long transcripts** — 10k+ message sessions render fully today; add a simple windowing or "load last N + expand older" for large branches.
 - ⬜ **Theme** — respect `prefers-color-scheme` (dark today only).
 
@@ -84,5 +90,5 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 
 1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens). `test/repro-midstream-connect.ts` — same harness class but boots the **real web UI**: mid-stream connect / reconnect regression (in-flight message visibility).
 2. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
-3. tmux TUI E2E — real session: `/web` → curl state/SSE → `/resume` rebind → `/web stop`. Config for tests: test-only **project** config in a per-run scratch dir + `pi --approve` (never the global config — that's the user's real settings).
-4. One real model turn per UI change batch (batch them; the engine has 2 slots).
+3. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
+4. Check browser rendering with synthetic events or a saved transcript. Never call a model in tests.

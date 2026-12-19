@@ -1,6 +1,6 @@
 # pi-remote — Design
 
-Status: implemented (v0.1.0). Companion to `AGENTS.md` (working rules) and `docs/PLAN.md` (roadmap).
+Status: implemented for pi 1.10.0. Companion to `AGENTS.md` (working rules) and `docs/PLAN.md` (roadmap).
 
 ## 1. Problem & requirements
 
@@ -23,7 +23,7 @@ tmux → pi TUI process
          ├─ pi TUI (unchanged, primary client)
          │
          └─ pi-remote extension (in-process)
-              │  module level:  server: RemoteServer | null     ← survives session replacement
+              │  per instance:  RemoteServer                    ← detached during replacement
               │  per instance:  event subscriptions, pi/ctx     ← re-created on rebind
               │
               └─ node:http server (loopback or tailscale IP)
@@ -44,9 +44,9 @@ tmux → pi TUI process
 | tmux `pipe-pane` + xterm.js | Pixel-perfect mirror, but input = raw keystrokes (no steer/followUp/stop), couples to tmux |
 | `pi --mode rpc` bridge | RPC is a separate process/mode — cannot share the user's live TUI session |
 
-### Key API facts (verified against pi 0.84.2 sources)
+### Key API facts (pi 1.10.0)
 
-- `pi.on()` returns `void`; pi manages handler rebinding across session replacement (docs §"Session replacement lifecycle").
+- `pi.on()` returns an unsubscribe function. A reload clears the extension module cache.
 - `pi.sendUserMessage(content, { deliverAs: "steer" | "followUp" })` sends a real user message; throws if streaming without `deliverAs`.
 - The `input` event fires for web-originated messages too, with `source: "extension"` — used to badge message origin.
 - `ctx.sessionManager.getBranch()` returns the full current-branch entry list (compaction entries included, nothing deleted by compaction).
@@ -58,9 +58,9 @@ tmux → pi TUI process
 
 - Registers `/web` command (`start|stop|restart|status|url|config|bind <addr>`; `config` is a read-only provenance display — by pi convention, config files are edited by hand, cf. the bundled `sandbox` extension's `/sandbox`), plus `--web` / `--web-port` / `--web-bind` flags. Start/restart announce only the port (one note, no persistent status-bar entry); the URL(s) with token are on demand via `status` (alias `url`).
 - `session_start`: if a server is running → `rebind` to the new `{pi, ctx}` and push `session_changed` + fresh snapshot; else auto-start if `--web`.
-- `session_shutdown`: stop only on `quit` (replacement flows rebind instead).
-- Subscribes ~15 session/agent/tool events and forwards **normalized** wire events via `server.forward()` (no-op when no client is connected).
-- Generation counter (`myGeneration === generation`) discards events from stale instances after rebind.
+- `session_shutdown`: stop on `quit`; otherwise detach and hand off the listener. `/tree` emits `session_tree` without replacement, so refresh the branch separately.
+- `attach()` subscribes typed session, agent and tool handlers only while serving. `detach()` removes them on stop or replacement. No partial tool results are forwarded.
+- `/web` commands run serially. Start and restart errors are reported via the TUI, not as unhandled promise rejections.
 - `note()` wraps every `ctx.ui.*` call — `ctx.ui` may be absent in print/json modes.
 
 ### 3.2 `extensions/server.ts` (`RemoteServer`)
@@ -90,15 +90,15 @@ Single file, no CDN, no framework.
         /web  |  --web                 /web stop | quit
   OFF ─────────────────────► RUNNING ─────────────────────► OFF
    ▲                          │  ▲
-   └──────────────────────────┘  │  (server object persists at module level)
+   └──────────────────────────┘  │  (listener handed to the replacement instance)
         session replacement (/new, /resume, /fork, /reload):
         session_shutdown(old) → factory re-run → session_start(new)
         → server.rebind({pi, ctx}) → forward session_changed + snapshot
 ```
 
-- **Start** is idempotent (`/web` while running → status only); `restart` always mints a fresh token.
+- **Start** is idempotent (`/web` while running → status only); `restart` mints a fresh token unless a fixed one is configured.
 - **Rebind** is the critical path: the HTTP server never restarts, so open browser tabs keep their SSE connection; they receive `session_changed` with a full snapshot and re-render.
-- **Stop paths**: `/web stop`, `POST /api/stop`, process quit (`session_shutdown reason=quit`). Session replacement deliberately does *not* stop the server.
+- **Stop paths**: `/web stop`, `POST /api/stop`, process quit (`session_shutdown reason=quit`), or a handoff left unclaimed for 30 seconds (e.g. the extension was removed).
 
 ## 5. Wire protocol
 
@@ -136,7 +136,6 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `message_delta` | `event: { type: "text_delta"\|"thinking_delta", delta }` | `message_update` (delta-bearing only) |
 | `message_end` | `message` (sanitized) | `message_end` |
 | `tool_start` | `toolCallId`, `toolName`, `args` | `tool_execution_start` |
-| `tool_update` | `toolCallId`, `partialResult` | `tool_execution_update` (client ignores — results arrive as toolResult messages) |
 | `tool_end` | `toolCallId`, `isError` | `tool_execution_end` |
 | `agent` | `phase: start\|end\|settled`, `busy?` (settled) | `agent_start/end/settled` |
 | `turn` | `phase: start\|end`, `index` | `turn_start/end` |
@@ -146,7 +145,9 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `compact` | `reason` | `session_compact` |
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
 | `command` | `text` (the /cmd line as sent), `source` ("web") | extension (a `POST /api/message` that dispatches a registered extension command) |
-| `session_changed` | `reason`, `snapshot` | extension (on rebind) |
+| `session_changed` | `reason` (`new`/`resume`/`fork`/`reload`/`tree`), `snapshot` | extension (on rebind or branch navigation) |
+
+Tool output arrives only as sanitized `toolResult` messages. If the browser missed `tool_start`, it creates a block from the result. The extension does not subscribe to `tool_execution_update`, whose raw partial results can include images.
 
 Client rule: on `hello` or `session_changed` → full re-render; `streaming` snapshot entries render as a live streaming assistant block so subsequent `message_delta` events append to it (deltas otherwise only make sense against a rendered streaming assistant block).
 
@@ -161,7 +162,7 @@ Client rule: on `hello` or `session_changed` → full re-render; `streaming` sna
 | `POST /api/abort` | yes | 200 | 409 (idle), 500 |
 | `POST /api/stop` | yes | 200 (server stops ~50 ms later) | 401 |
 
-Non-matching: 404; wrong method: 405.
+Non-matching: 404; wrong method: 405. During handoff, authenticated session routes return 503, but `/api/stop` remains available. A message request crossing a session change while reading its body is rejected with 503 rather than sent to the replacement.
 
 Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text, { expandPromptTemplates: true, … })`, so the web composer behaves like the TUI input — a registered **extension command** (`/web …`) is executed immediately, even while the agent is streaming (that is why the 409 busy check is skipped for it); **skill** (`/skill:name`) and **prompt template** (`/name`) references expand into a user message; unknown `/text` is sent as a literal message. pi's built-in TUI commands (`/new`, `/model`, …) are not dispatchable through this path — they are TUI-only. The dispatchable set is exposed in the snapshot's `commands` (from `pi.getCommands()`). Because an executed command commits no transcript entry, the server emits the `command` wire event so clients can show what was dispatched.
 
@@ -169,10 +170,10 @@ Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text
 
 1. **SSE over WebSocket.** Server→client is 95% of the traffic; the only client→server needs are small POSTs. SSE needs zero deps, gets browser auto-reconnect (`retry:`), and plays well with proxies.
 2. **Delta-only streaming, with the in-flight message in the snapshot.** `message_update` carries a growing `partial` snapshot — forwarding it whole would make long responses O(n²) on the wire. Only `{type, delta}` is forwarded. Reconnects re-snapshot, and the snapshot *includes* the in-flight assistant message (`bridge.inflight`, flagged `streaming`) — otherwise a mid-stream connect would lose the current message: pi commits it only at `message_end`, and its `message_start` is a fire-once broadcast. (This was the "current message missing until the next one" bug, 2026-08-21.)
-3. **Module-level server + rebind.** pi re-runs the extension factory on every session replacement, and `pi.on()` offers no unsubscribe. Keeping the server at module level means `/resume` etc. don't drop browser connections; the generation counter prevents stale-instance events.
+3. **Detached listener handoff.** A module variable cannot survive `/reload`. On replacement, unsubscribe and clear the bridge, then temporarily store the listener on `globalThis` under a `Symbol.for` key scoped to the extension file. The matching `session_start` takes it, cancels the 30-second cleanup timer, attaches a fresh bridge and refreshes connected clients. No session credentials are written to disk for this handoff.
 4. **Snapshot from `getBranch()`, not `buildContextEntries()`.** The web view shows the *whole* transcript (including pre-compaction messages with compaction dividers), not just what the LLM currently sees.
 5. **Token = capability.** Full agent control (it can run bash) travels with the token, so: loopback default, random per start, constant-time compare, and Tailscale binding as the remote-access mode (tailnet ACLs + token). A fixed token is supported via config for phone ergonomics — documented as a deliberate trade-off.
-6. **Config in pi's standard paths, project override per key, trust-gated.** Same convention as the bundled `sandbox` extension: global `~/.pi/agent/extensions/pi-remote.json` (`getAgentDir()`), project `<cwd>/.pi/pi-remote.json` (`CONFIG_DIR_NAME`), project wins per-key, CLI flags / command args win over both. The project file is only read when `ctx.isProjectTrusted()` — an untrusted project can't steer where the server binds or what token it uses. The pure merge lives in `server.ts` (`loadConfig`); path resolution + trust check live in the extension (`configPaths`), keeping `server.ts` free of pi imports.
+6. **Global credentials and network exposure.** `configPaths` resolves `<agent-dir>/extensions/pi-remote.json` and, only when `ctx.isProjectTrusted()`, `<cwd>/.pi/pi-remote.json`. Pi can auto-trust a directory containing only the latter, so `loadConfig` takes only a valid `port` from it. The global file supplies `bind` and `token`. Command args and explicitly set `--web` flags take precedence; defaults apply last.
 6. **Tailscale detection in pure Node** (read the `tailscale0` interface) instead of shelling out to `ip`/`tailscale` — no dependency on the tailscale CLI. Linux-only by scope decision (the user runs modern Linux); other platforms can still bind via explicit IP literals, which is all the code needs.
 7. **`note()`-guarded UI calls.** The extension loads in print/json modes where `ctx.ui` may be absent; any throw there must not break the host session.
 8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
@@ -180,20 +181,20 @@ Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text
 10. **Client-side markdown is DOM-built.** Tool output is untrusted (can contain attacker text); building nodes with `textContent`/`createElement` avoids XSS without a sanitizer dependency.
 11. **Slash-command parity with the TUI, not a second command channel.** The composer dispatches `/cmd` through the same `sendUserMessage({ expandPromptTemplates: true })` path as terminal input rather than a dedicated command route: one code path, pi's own semantics (immediate execution even mid-stream, template/skill expansion, unknown names as literal text), and the web can never do what the TUI cannot. The `command` echo event exists only because an executed command otherwise produces no transcript entry — it is a UI affordance, not session state.
 
-## 7. Known limitations (v0.1.0)
+## 7. Known limitations
 
 - No image rendering on the web (stripped, placeholder only); no image *upload* from the composer.
-- Model name for URL-style custom providers is long and untruncated in the header.
-- `tool_update` streaming output is not shown live (final result is).
+- Long model names may be truncated in the header. Hover for the full metadata.
+- Tool output is final-only; a mid-tool connection may lack the arguments.
 - One session only (explicit scope decision); no session picker.
 - Browser rendering verified via Playwright headless Chromium (desktop 1280×800, mobile 390×844, token overlay, thinking toggle, composer input); no real-device (touch/phone-on-tailnet) check yet.
-- No HTTPS — Tailscale traffic is unencrypted on the wire; fine for tailnets, noted in README.
+- No HTTPS. Tailscale encrypts traffic between peers; plain HTTP outside that tunnel has no transport encryption.
 - Web composer dispatches `/` commands (extension commands, prompt templates, skills) with TUI semantics and shows a `command` echo for executed extension commands. pi's **built-in TUI commands** (`/new`, `/model`, `/compact`, …) are terminal-only — they are not part of `pi.getCommands()` and cannot be dispatched through `sendUserMessage`.
 
 ## 8. Performance budget
 
 | State | Cost |
 |---|---|
-| Off (default) | Registration of 1 command + 3 flags + ~15 no-op event subscriptions. No sockets, timers, or files touched. |
+| Off (default) | Registration of 1 command + 3 flags + 2 lifecycle handlers. No sockets, timers, or files touched. |
 | On, 0 browsers | One idle `node:http` server per bound address (default: 2 — loopback v4 + v6; `tailscale`: 1–2). `forward()` early-returns before JSON serialization. |
 | On, N≤5 browsers | 20 s ping writes; per-token SSE frames ~10–50 B; one snapshot per connect/reconnect (O(transcript size)); snapshot images stripped |

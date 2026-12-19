@@ -221,7 +221,9 @@ async function main() {
   // --- unit: normalizePort (single validation point shared by server + extension)
   assert.equal(normalizePort(4173), 4173);
   assert.equal(normalizePort("4173"), 4173);
-  assert.equal(normalizePort(4173.9), 4173);
+  assert.equal(normalizePort(4173.9), undefined);
+  assert.equal(normalizePort(65536), undefined);
+  assert.equal(normalizePort(65535), 65535);
   assert.equal(normalizePort("0"), undefined);
   assert.equal(normalizePort(-5), undefined);
   assert.equal(normalizePort("abc"), undefined);
@@ -235,18 +237,20 @@ async function main() {
     throw new Error("x");
   }), undefined);
 
-  // --- unit: loadConfig (pi-convention paths, project overrides global)
+  // --- unit: a project can override the port, never network exposure or secrets
   const tmp = mkdtempSync(join(tmpdir(), "pi-remote-cfg-"));
   const globalCfg = join(tmp, "global.json");
   const projectCfg = join(tmp, "project.json");
   writeFileSync(globalCfg, JSON.stringify({ port: 4173, bind: "127.0.0.1", token: "globaltoken1" }));
   // no project file → global values
   assert.deepEqual(loadConfig({ global: globalCfg }), { port: 4173, bind: "127.0.0.1", token: "globaltoken1" });
-  // project overrides per-key, global fills the rest
-  writeFileSync(projectCfg, JSON.stringify({ bind: "tailscale" }));
+  writeFileSync(projectCfg, JSON.stringify({ port: 45990, bind: "tailscale", token: "projecttoken" }));
   assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
-    port: 4173, bind: "tailscale", token: "globaltoken1",
+    port: 45990, bind: "127.0.0.1", token: "globaltoken1",
   });
+  assert.deepEqual(loadConfig({ project: projectCfg }), { port: 45990 });
+  writeFileSync(projectCfg, JSON.stringify({ port: 99999 }));
+  assert.equal(loadConfig({ global: globalCfg, project: projectCfg }).port, 4173);
   // malformed project file → warned, ignored, global survives
   writeFileSync(projectCfg, "{ not json");
   assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
@@ -269,6 +273,7 @@ async function main() {
 
   // --- server lifecycle
   const { bridge, calls, setIdle } = makeBridge();
+  assert.throws(() => new RemoteServer(bridge, { bind: "not an IP" }), /bind must be/);
   const server = new RemoteServer(bridge, { port: BASE_PORT, bind: "127.0.0.1" });
   const info = await server.start();
   assert.ok(server.isRunning);
@@ -600,6 +605,7 @@ async function main() {
   assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/nope" } })).status, 409, "unknown /text while busy: 409");
   assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/review foo.ts" } })).status, 409, "template while busy (send): 409");
   assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/skill:fmt x" } })).status, 409, "skill while busy (send): 409");
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "/web\nstatus" } })).status, 409, "pi splits commands on literal space only");
   const c6 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "/nope", mode: "steer" } });
   assert.equal(c6.status, 202, "unknown /text queued with steer");
   assert.deepEqual(calls.send[calls.send.length - 1].opts, { deliverAs: "steer", expandPromptTemplates: true });
@@ -617,7 +623,15 @@ async function main() {
 
   // rebind (session replacement)
   const { bridge: bridge2 } = makeBridge();
+  let disposed = 0;
+  bridge.dispose = () => disposed++;
+  server.detach();
+  assert.equal(disposed, 1);
+  assert.equal((await req(base, "/api/state", { token: T })).status, 503);
+  assert.equal((await req(base, "/api/stream", { token: T })).status, 503);
+  assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text: "during handoff" } })).status, 503);
   server.rebind(bridge2);
+  assert.equal(disposed, 1);
   const state2 = await req(base, "/api/state", { token: T });
   assert.equal(state2.status, 200);
 

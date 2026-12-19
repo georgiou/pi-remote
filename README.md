@@ -25,9 +25,11 @@ tmux → pi TUI (unchanged, yours)
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
 - **Start/stop at will** — `/web` in the TUI; `--web` flag; auto-stops on exit; survives `/new`, `/resume`, `/fork`
 - **Minimal overhead** — zero runtime dependencies (Node builtins only); no server, no timers, no event forwarding when no browser is connected
-- **Session-switch safe** — the server rebinds to the new session on `/resume` etc.; open browser tabs get a `session_changed` event and re-render
+- **Session-switch safe** — open tabs stay connected across `/new`, `/resume`, `/fork`, and `/reload`. `/tree` refreshes the displayed branch.
 
 ## Install
+
+Requires **pi 1.10.0 or newer in the 1.x series**. If upgrading from v0.2.0, move project-level `bind` and `token` settings to the global config and restart pi. Replace any token previously committed to a repository.
 
 Local path (development):
 
@@ -40,7 +42,7 @@ Note: pi records local-path installs **relative** to `~/.pi/agent/` in `settings
 Git:
 
 ```bash
-pi install git:github.com/<you>/pi-remote@v0.1.0
+pi install git:github.com/<you>/pi-remote
 ```
 
 Copy (recommended for development — no reference to the repo in settings):
@@ -50,7 +52,7 @@ make install     # copies into ~/.pi/agent/extensions/pi-remote (auto-discovered
 make uninstall   # removes the copy
 ```
 
-Other Makefile targets: `make test` (smoke tests), `make check` (web JS syntax), `make e2e` (tmux TUI end-to-end: `/web` → 401/200 → stop, zero LLM).
+Other Makefile targets: `make test` (server and web regression tests), `make check` (web JS syntax), `make e2e` (isolated tmux TUI: `--web` → auth → `/new` → `/reload` → web commands → stop). None calls a model.
 
 Quick test without installing:
 
@@ -99,12 +101,14 @@ A specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web 
 
 ### Config files
 
-Two optional files, using pi's standard config locations (same convention as the bundled `sandbox` extension). **Project overrides global, per key**; command args and CLI flags override both:
+The project can override **only the port**. Pi may automatically trust a folder containing only `.pi/pi-remote.json`, so project `bind` and `token` are always ignored. Explicit `/web bind` and `--web` flags take precedence over file settings. Bare `--web` respects the configured port.
 
 | Scope | Path | Notes |
 |---|---|---|
-| Global | `~/.pi/agent/extensions/pi-remote.json` | Recommended for `token` |
-| Project | `<project>/.pi/pi-remote.json` | Only read when the project is **trusted** |
+| Global | `~/.pi/agent/extensions/pi-remote.json` (or `<agent-dir>/extensions/pi-remote.json`) | `port`, `bind`, `token` |
+| Project | `<project>/.pi/pi-remote.json` | `port` only, for trusted projects |
+
+Example global config:
 
 ```json
 {
@@ -114,7 +118,7 @@ Two optional files, using pi's standard config locations (same convention as the
 }
 ```
 
-A **fixed token** is convenient for phone access — the same URL works across restarts instead of copying a new one each time. Keep it in the **global** file: a project config may be committed to a repo, and with a Tailscale/`0.0.0.0` bind a committed token is a shared secret.
+Omit `token` to generate a random one on each start. For a fixed URL, use a long random secret (minimum 8 characters) in the global file. Ports must be integers from 1 through 65535. `/web config` shows the configured values and active listener without printing the token.
 
 ## Security model
 
@@ -138,7 +142,7 @@ A **fixed token** is convenient for phone access — the same URL works across r
 
 - The extension snapshots the session via `ctx.sessionManager.getBranch()` on connect, then forwards normalized events (`message_start/update/end`, `tool_execution_*`, `agent_*`, `model_select`, `session_*`, …) over SSE.
 - Web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` and `expandPromptTemplates: true` — the same path as terminal input, so both clients share one session and pi's normal queueing + slash-command semantics.
-- Module-level state keeps the server alive across session replacement; on `session_start` (reason `new`/`resume`/`fork`/`reload`) the server rebinds to the new session and pushes a `session_changed` event. On quit (`session_shutdown`) it stops.
+- During session replacement the server drops its old pi context, keeps browser streams open, then sends `session_changed` with the new snapshot. Session requests briefly return 503 during the switch. On quit it stops immediately; if no replacement takes over, it stops after 30 seconds.
 
 ## Docs
 

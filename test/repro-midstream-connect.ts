@@ -17,7 +17,7 @@
  * Exits 0 on success, 1 on failure.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
@@ -50,12 +50,16 @@ const entries: any[] = [
   },
 ];
 
-// Test-only PROJECT config in a throwaway trusted cwd → deterministic token
-// (and no dependence on the developer's real global config).
+// No real settings or credentials: use an isolated agent directory and project.
 const PROJECT = mkdtempSync(join(tmpdir(), "pi-remote-repro-"));
+process.on("exit", () => rmSync(PROJECT, { recursive: true, force: true }));
+const agentDir = join(PROJECT, "agent");
+process.env.PI_CODING_AGENT_DIR = agentDir;
 const TOKEN = "reprotoken123456";
-mkdirSync(join(PROJECT, ".pi"), { recursive: true });
-writeFileSync(join(PROJECT, ".pi", "pi-remote.json"), JSON.stringify({ token: TOKEN }));
+mkdirSync(join(agentDir, "extensions"), { recursive: true });
+writeFileSync(join(agentDir, "extensions", "pi-remote.json"), JSON.stringify({ token: TOKEN, bind: "127.0.0.1" }));
+mkdirSync(join(PROJECT, ".pi"));
+writeFileSync(join(PROJECT, ".pi", "pi-remote.json"), JSON.stringify({ port: PORT, token: "ignored-token", bind: "::1" }));
 
 const statuses: string[] = [];
 const bridgeCtx: any = {
@@ -76,22 +80,24 @@ const bridgeCtx: any = {
 
 const handlers: Record<string, (e: any, ctx: any) => void> = {};
 const flags: Record<string, unknown> = {};
-piRemote({
+let webCommand: (args: string, ctx: any) => Promise<void>;
+const fakePi = {
   registerFlag: (n: string, d: any) => {
     flags[n] = d.default;
   },
-  registerCommand: () => {},
+  registerCommand: (_name: string, cmd: any) => { webCommand = cmd.handler; },
   on: (name: string, h: any) => {
     handlers[name] = h;
+    return () => { delete handlers[name]; };
   },
+  getCommands: () => [],
   getFlag: (n: string) => flags[n],
   getSessionName: () => "repro",
   sendUserMessage: () => {},
-} as any);
-// CLI flag values — set AFTER the factory (registerFlag seeds defaults).
+} as any;
+piRemote(fakePi);
+// Bare --web must honor the project port without taking its bind/token.
 flags.web = true;
-flags["web-port"] = String(PORT);
-flags["web-bind"] = "127.0.0.1";
 
 /**
  * Fire an agent event through the real extension bridge, then persist it to
@@ -150,7 +156,8 @@ class FakeEl {
     this.children.push(c);
     return c;
   }
-  addEventListener() {}
+  listeners: Record<string, () => Promise<void>> = {};
+  addEventListener(name: string, fn: () => Promise<void>) { this.listeners[name] = fn; }
   focus() {}
   get textContent() {
     return deepText(this);
@@ -246,14 +253,8 @@ function makeClient(token: string, base: string, html: string) {
   vm.createContext(sandbox);
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], sandbox, { filename: "web-client.js" });
   const transcript = () => deepText(byId.transcript);
-  const close = () => {
-    try {
-      sandbox.__closed = true;
-    } catch {
-      /* ignore */
-    }
-  };
-  return { transcript, close };
+  const close = () => vm.runInContext("stopped = true; es?.close()", sandbox);
+  return { transcript, close, byId, sandbox };
 }
 
 // ------------------------------------------------------------------ steps
@@ -273,6 +274,10 @@ async function main() {
   // One short start note (port, no URL) — and NO persistent status-bar entry.
   assert.ok(!started!.includes("http://"), "start note must not print the URL: " + started);
   assert.deepEqual(statuses, [], "no status-bar entry while running");
+  assert.ok(started.includes(`:${PORT}`), "bare --web should honor project port");
+  assert.equal(handlers.tool_execution_update, undefined, "partial tool results cannot reach the wire");
+  await webCommand("bind invalid", bridgeCtx);
+  assert.match(notified.at(-1)!, /bind must be/, "invalid bind is handled without stopping pi");
   const base = `http://localhost:${PORT}`;
   const state = async () =>
     (await fetch(`${base}/api/state`, { headers: { "x-pi-remote-token": TOKEN } })).json();
@@ -372,10 +377,49 @@ async function main() {
   await waitForText(c2.transcript, B_TEXT, 2000, "c2 final B");
   console.log("[repro] both clients have the full transcript — ok");
 
-  // cleanup
-  await fetch(`${base}/api/stop`, { method: "POST", headers: { "x-pi-remote-token": TOKEN } }).catch(() => {});
+  // 7. Metadata deltas compose, even when they arrive separately.
+  emit("model_select", { model: { provider: "new", id: "model" } });
+  emit("thinking_level_select", { level: "high" });
+  emit("session_info_changed", { name: "renamed" });
+  await waitForText(() => c1.byId.meta.textContent, "renamed", 2000, "metadata updated");
+  assert.match(c1.byId.meta.textContent, /renamed.*new\/model.*thinking:high/);
+
+  // A client connected after tool_start still gets exactly one result block.
+  const result = { role: "toolResult", toolCallId: "late", toolName: "read", content: "late result" };
+  emit("message_start", { message: result });
+  emit("message_end", { message: result });
+  await waitForText(c1.transcript, "late result", 2000, "missed tool_start");
+  assert.equal(c1.transcript().split("late result").length, 2);
+
+  // Bound the renderer test so a regression can't hang the test process.
+  vm.runInContext('renderMarkdown(document.getElementById("toast"), "# Header\\r\\nBody")', c1.sandbox, { timeout: 100 });
+  assert.match(c1.byId.toast.textContent, /Header.*Body/);
+  const realFetch = c1.sandbox.fetch;
+  c1.sandbox.fetch = async () => new Response(null, { status: 503 });
+  await c1.byId["btn-stop"].listeners.click();
+  assert.match(c1.byId.toast.textContent, /Stop failed/);
+  assert.equal(c1.byId["btn-stop"].disabled, false);
+  assert.equal(c1.byId.input.disabled, false);
+  c1.sandbox.fetch = realFetch;
+
+  // 8. /tree replaces the entire branch; /reload hands the live SSE clients
+  // to another factory without leaving old handlers or a stale context.
+  entries.splice(0, entries.length, { type: "message", message: { role: "user", content: "other branch" } });
+  emit("session_tree", {});
+  await waitForText(c1.transcript, "other branch", 2000, "branch changed");
+  assert.ok(!c1.transcript().includes(A_TEXT));
+  await handlers.session_shutdown({ reason: "reload" }, bridgeCtx);
+  assert.equal(handlers.message_start, undefined);
+  piRemote(fakePi);
+  await handlers.session_start({ reason: "reload" }, bridgeCtx);
+  emit("message_start", { message: { role: "user", content: "after reload" } });
+  await waitForText(c2.transcript, "after reload", 2000, "rebound SSE client");
+  c2.close();
+  await c1.byId["btn-stop"].listeners.click();
+  assert.equal(c1.byId["btn-stop"].disabled, true);
   await sleep(300);
-  console.log("\n[repro] PASS — in-flight messages reach connecting clients");
+  assert.equal(handlers.message_start, undefined, "HTTP stop removes event listeners");
+  console.log("\n[repro] PASS — stream, metadata, tool results, markdown, tree, reload and stop");
   process.exit(0);
 }
 

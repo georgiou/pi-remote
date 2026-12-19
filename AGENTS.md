@@ -6,7 +6,7 @@ Guidance for AI agents (and humans) working in this repository.
 
 `pi-remote` is a pi extension package: a live web view + full control (send / steer / follow-up / abort) for the *current* pi session. An in-process Node HTTP+SSE server, started on demand, mirrors the session to a browser. Read `docs/DESIGN.md` for architecture and `docs/PLAN.md` for status/roadmap before making changes.
 
-- pi version in dev: **0.84.2** (global install at `~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent`; docs under its `docs/`, examples under `examples/extensions/`)
+- pi version in dev: **1.10.0** (global install at `~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent`; docs under its `docs/`, examples under `examples/extensions/`)
 - Node: v22. TypeScript runs via **jiti** (no build step, no type-check step).
 
 ## Hard constraints (do not violate without explicit user approval)
@@ -15,11 +15,12 @@ Guidance for AI agents (and humans) working in this repository.
 2. **Never run pi model calls in tests.** The local LLM engine (llama-server, Qwen3.8-27B) has **only 2 slots**; concurrent/continuous pi prompts queue and look like deadlocks (~14s for trivial prompts under contention). Test without the model:
    - `npx jiti test/smoke.ts` — node-level, fake bridge, real HTTP. **Run this on any change to `extensions/` or `test/`.**
    - `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension commands are dispatched by `session.prompt()` **before** the LLM, so this exercises real pi with zero model traffic.
-   - tmux TUI E2E — wrapped as **`make e2e`** (installs the copy, runs the loop, cleans up). **Tests never write the global config** — `~/.pi/agent/extensions/pi-remote.json` is the user's real settings (an older `make e2e` clobbered + deleted it). Use a per-run scratch dir with a test-only **project** config instead. Manual pattern (useful for variations like `--session <uuid>` or extra curls):
+   - tmux TUI E2E — wrapped as **`make e2e`** (installs the copy, runs the loop, cleans up). **Tests never write the global config** — `~/.pi/agent/extensions/pi-remote.json` is the user's real settings (an older `make e2e` clobbered + deleted it). Use a per-run scratch dir with a test-only `--agent-dir` for bind/token and a project config for port. Manual pattern (useful for variations like `--session <uuid>` or extra curls):
      ```bash
-     D=$(mktemp -d); mkdir -p "$D/.pi"
-     echo '{"port":45999,"bind":"127.0.0.1","token":"testfixedtoken123"}' > "$D/.pi/pi-remote.json"
-     tmux new-session -d -s piw -x 200 -y 50 -c "$D" "pi --approve -e $PWD/extensions/pi-remote.ts"
+     D=$(mktemp -d); mkdir -p "$D/.pi" "$D/agent/extensions"
+     echo '{"port":45999}' > "$D/.pi/pi-remote.json"
+     echo '{"bind":"127.0.0.1","token":"testfixedtoken123"}' > "$D/agent/extensions/pi-remote.json"
+     tmux new-session -d -s piw -x 200 -y 50 -c "$D" "pi --agent-dir '$D/agent' --offline --approve -e $PWD/extensions/pi-remote.ts"
      sleep 8; tmux send-keys -t piw "/web" Enter; sleep 2
      # poll: ss -tln | grep :45999, curl /api/state with the config token
      tmux send-keys -t piw "/web stop" Enter
@@ -28,7 +29,7 @@ Guidance for AI agents (and humans) working in this repository.
    - Why a scratch dir works: project config `<cwd>/.pi/pi-remote.json` is only read when the project is trusted (`ctx.isProjectTrusted()` in `configPaths`; the merge lives in `loadConfig`). A dir whose only project file is `.pi/pi-remote.json` has no trust-requiring resources, so trust resolves true; `--approve` forces it for that run and saves no decision (pi `docs/security.md`).
    - **Visual checks** (UI changes): Playwright + Chromium are available in this sandbox (`require('/home/georgiou/.sandbox/.pi/agent/npm/node_modules/playwright')`, browsers in `~/.cache/ms-playwright/`). With the tmux+config setup above, a small node script can screenshot the page at desktop/mobile viewports, probe the DOM, and capture console errors; then `read` the PNGs and inspect them. The HTML is cached at server start — `/web stop` + `/web` (or a full tmux restart) is needed after editing `web/index.html`. This is the only way to catch pure-CSS/DOM bugs (e.g. the 2026-08-20 overlay `hidden`-override bug, which every protocol-level test missed). Tip: resume a session with `--session <uuid>` to get a non-empty transcript without any model call.
 3. **Security defaults are load-bearing.** Loopback-only bind by default; token required on every data route; constant-time compare; images stripped from the wire. Do not weaken any of these.
-4. **Wire protocol is a two-sided contract.** Every event emitted in `extensions/pi-remote.ts` (normalizers + special-cased `input`/`message_start`) must have a handler in `web/index.html` (`onMsg`), and both sides share the shapes in `docs/DESIGN.md` §5. Update both files and the doc together.
+4. **Wire protocol is a two-sided contract.** Every event emitted by the extension or `RemoteServer` must have a handler in `web/index.html` (`onMsg`), and both sides share the shapes in `docs/DESIGN.md` §5. Update both files and the doc together.
 
 ## Repository layout
 
@@ -44,8 +45,8 @@ docs/PLAN.md              status + roadmap
 
 ## pi extension lifecycle gotchas (learned the hard way — see DESIGN.md §6)
 
-- `pi.on()` returns `void` — no unsubscribe. pi discards/rebinds handlers on session replacement.
-- On `/new`, `/resume`, `/fork`, `/reload`: old instance gets `session_shutdown`, the factory **re-runs**, new instance gets `session_start`. The long-lived server object lives at **module level** and is re-bound via `server.rebind({pi, ctx})` in `session_start`; a **generation counter** guards against stale instances.
+- `pi.on()` returns an unsubscribe function. `attach()` registers typed bridge subscriptions while serving; `detach()` removes them on stop or replacement.
+- On `/new`, `/resume`, `/fork`, `/reload`: the old instance gets `session_shutdown`, the factory **re-runs**, and the new instance gets `session_start`. `/reload` clears the module cache. Pass only the detached listener through the bounded handoff in `extensions/pi-remote.ts`, never the old `pi`/`ctx`. `/tree` uses `session_tree` instead.
 - Never start background resources in the factory (it can run in invocations that never start a session).
 - `ctx.*` from a previous instance is stale after replacement and may throw — only touch the current instance's `pi`/`ctx`.
 - All `ctx.ui.*` calls must be try/caught: in print/json modes `ctx.ui` may be absent (the `note()` helper exists for this).

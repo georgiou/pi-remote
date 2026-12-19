@@ -17,12 +17,12 @@ TMUX_S ?= piremote
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-zA-Z0-9_-]+):.*## /\1 — /'
 
-test: ## Smoke tests (fake bridge, real HTTP; no pi session, no LLM)
+test: ## Server and web regression tests (fake bridge, real HTTP; no LLM)
 	npx jiti test/smoke.ts
+	npx jiti test/repro-midstream-connect.ts
 
 check: ## Syntax-check the web JS (extract <script> from index.html + node --check)
-	@python3 -c "import re; html=open('web/index.html').read(); open('/tmp/pi-remote-web.js','w').write('\n'.join(re.findall(r'<script>(.*?)</script>', html, re.S)))"
-	node --check /tmp/pi-remote-web.js
+	@python3 -c "import re; print('\n'.join(re.findall(r'<script>(.*?)</script>', open('web/index.html').read(), re.S)))" | node --check
 	@echo "web JS syntax OK"
 
 install: ## Copy the package into $(DEST) (auto-discovered; no settings link)
@@ -36,25 +36,21 @@ uninstall: ## Remove the installed copy
 	rm -rf "$(DEST)"
 	@echo "uninstalled $(DEST)"
 
-# e2e config lives in a per-run scratch dir as a test-only PROJECT config
-# (<dir>/.pi/pi-remote.json), with pi started in that dir via `--approve`
-# (trusts project files for this run only; saves no decision). Never write
-# $(HOME)/.pi/agent/extensions/pi-remote.json here — that file is the user's
-# real config and an older e2e clobbered + deleted it.
-e2e: install ## TUI E2E, zero LLM: installed pkg → tmux pi → /web → 401/200 → /web status + /web stop from the web (command dispatch)
+# Isolate both the install and the global test config from the user's agent dir.
+e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload → web commands
 	@set -e; \
 	D=$$(mktemp -d "$${TMPDIR:-/tmp}/pi-remote-e2e-XXXXXX"); \
-	mkdir -p "$$D/.pi"; \
-	echo '{"port":$(PORT),"bind":"127.0.0.1","token":"$(TOKEN)"}' > "$$D/.pi/pi-remote.json"; \
-	echo "e2e scratch dir: $$D (test-only project config; removed on exit)"; \
-	cleanup() { tmux kill-session -t $(TMUX_S) 2>/dev/null || true; rm -rf "$$D"; }; \
+	S="$(TMUX_S)-$$$$"; \
+	cleanup() { tmux kill-session -t "$$S" 2>/dev/null || true; rm -rf "$$D"; }; \
 	trap cleanup EXIT; \
-	tmux kill-session -t $(TMUX_S) 2>/dev/null || true; \
-	tmux new-session -d -s $(TMUX_S) -x 200 -y 50 -c "$$D" "pi --approve"; \
-	sleep 10; \
-	tmux send-keys -t $(TMUX_S) "/web" Enter; \
-	sleep 3; \
-	if ! ss -tln | grep -q ":$(PORT)"; then echo "FAIL: nothing listening on :$(PORT)"; exit 1; fi; \
+	if ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: port $(PORT) already in use"; exit 1; fi; \
+	$(MAKE) --no-print-directory install DEST="$$D/agent/extensions/pi-remote"; \
+	mkdir -p "$$D/.pi"; \
+	echo '{"port":$(PORT),"bind":"::1","token":"ignored-project-token"}' > "$$D/.pi/pi-remote.json"; \
+	echo '{"bind":"127.0.0.1","token":"$(TOKEN)"}' > "$$D/agent/extensions/pi-remote.json"; \
+	tmux new-session -d -s "$$S" -x 200 -y 50 -c "$$D" "pi --agent-dir '$$D/agent' --offline --approve --web"; \
+	sleep 4; \
+	if ! ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: nothing listening on :$(PORT)"; exit 1; fi; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(PORT)/api/state); \
 	if [ "$$code" != "401" ]; then echo "FAIL: expected 401 without token, got $$code"; exit 1; fi; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state); \
@@ -63,18 +59,22 @@ e2e: install ## TUI E2E, zero LLM: installed pkg → tmux pi → /web → 401/20
 	curl -sN -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/stream > "$$D/sse.log" 2>/dev/null & \
 	SSEPID=$$!; \
 	sleep 1; \
+	for action in new reload; do \
+		tmux send-keys -t "$$S" "/$$action" Enter; \
+		sleep 2; \
+		grep -q '"type":"session_changed","reason":"'"$$action"'"' "$$D/sse.log" || { echo "FAIL: /$$action lost SSE"; exit 1; }; \
+	done; \
+	curl -fsS -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state | grep -q '"name":"web"' || { echo 'FAIL: no /web after reload'; exit 1; }; \
+	echo 'session handoff OK (/new + /reload on same stream)'; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web status"}' http://127.0.0.1:$(PORT)/api/message); \
 	if [ "$$code" != "202" ]; then echo "FAIL: /web status from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 1; \
 	kill $$SSEPID 2>/dev/null || true; \
 	if ! grep -q '"type":"command"' "$$D/sse.log"; then echo "FAIL: no command echo on SSE"; exit 1; fi; \
-	if ! tmux capture-pane -t $(TMUX_S) -p | grep -q "pi-remote: running"; then echo "FAIL: /web status output missing in TUI"; exit 1; fi; \
+	if ! tmux capture-pane -t "$$S" -p | grep -q "pi-remote: running"; then echo "FAIL: /web status output missing in TUI"; exit 1; fi; \
 	echo "web command dispatch OK (/web status ran in TUI + echoed on SSE)"; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web stop"}' http://127.0.0.1:$(PORT)/api/message); \
 	if [ "$$code" != "202" ]; then echo "FAIL: /web stop from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 2; \
-	if ss -tln | grep -q ":$(PORT)"; then echo "FAIL: port still open after /web stop from web"; exit 1; fi; \
-	echo "e2e OK"
-	sleep 2; \
-	if ss -tln | grep -q ":$(PORT)"; then echo "FAIL: port still open after /web stop"; exit 1; fi; \
+	if ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: port still open after /web stop from web"; exit 1; fi; \
 	echo "e2e OK"
