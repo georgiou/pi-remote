@@ -32,6 +32,7 @@ const B_TEXT = "This is the NEXT message.";
 const notified: string[] = [];
 let idle = true;
 let sessionId = "sid-repro";
+let sessionName = "repro";
 
 /** Committed session entries — grows as messages end (pi appends at message_end). */
 const entries: any[] = [
@@ -93,10 +94,32 @@ const fakePi = {
     handlers[name] = h;
     return () => { delete handlers[name]; };
   },
-  getCommands: () => [],
+  getCommands: () => [{ name: "web", source: "extension" }],
   getFlag: (n: string) => flags[n],
-  getSessionName: () => "repro",
-  sendUserMessage: () => {},
+  getSessionName: () => sessionName,
+  setSessionName: (name: string) => { sessionName = name; emit("session_info_changed", { name }); },
+  sendUserMessage: (text: string, opts: any) => {
+    assert.equal(text, "/web --session");
+    assert.equal(opts.expandPromptTemplates, true);
+    // Session actions are only on the command context, never the startup ctx.
+    void webCommand("--session", {
+      ...bridgeCtx,
+      async newSession() {
+        sessionId = "web-new";
+        entries.length = 0;
+        await replaceSession("new");
+        return { cancelled: false };
+      },
+      async fork(entryId: string) {
+        const index = entries.findIndex((e) => e.id === entryId);
+        assert.ok(index >= 0);
+        entries.splice(index);
+        sessionId = "web-fork";
+        await replaceSession("fork");
+        return { cancelled: false };
+      },
+    });
+  },
 } as any;
 piRemote(fakePi);
 // Bare --web must honor the project port without taking its bind/token.
@@ -156,7 +179,18 @@ class FakeEl {
       contains: (c: string) => set.has(c),
     };
   }
+  parent?: FakeEl;
+  className = "";
+  closest(selector: string): FakeEl | undefined {
+    return this.className.split(" ").includes(selector.slice(1)) ? this : this.parent?.closest(selector);
+  }
+  querySelector(selector: string) { return this.children.find((e) => e.className === selector.slice(1)); }
+  querySelectorAll(selector: string): FakeEl[] {
+    assert.equal(selector, "button.fork");
+    return this.children.flatMap((e) => e instanceof FakeEl ? e.className === "fork" ? [e] : e.querySelectorAll(selector) : []);
+  }
   appendChild(c: any) {
+    if (c instanceof FakeEl) c.parent = this;
     this.children.push(c);
     return c;
   }
@@ -166,6 +200,9 @@ class FakeEl {
   listeners: Record<string, (event?: any) => void | Promise<void>> = {};
   addEventListener(name: string, fn: (event?: any) => void | Promise<void>) { this.listeners[name] = fn; }
   focus() {}
+  select() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   get textContent() {
     return deepText(this);
   }
@@ -230,6 +267,10 @@ function makeClient(token: string, base: string, html: string, name = "") {
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
     "clients", "client-count", "client-list", "btn-older",
+    "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",
+    "thinking-select", "model-apply", "model-cancel", "model-note", "btn-rename", "btn-new", "cwd",
+    "session-dialog", "session-title", "session-hint", "name-field", "session-name", "fork-field", "fork-select",
+    "fork-preview", "session-note", "session-cancel", "session-confirm",
   ]) {
     byId[id] = new FakeEl();
   }
@@ -274,6 +315,69 @@ async function waitForText(fn: () => string, needle: string, ms: number, what: s
   const t0 = Date.now();
   while (!fn().includes(needle) && Date.now() - t0 < ms) await sleep(10);
   assert.ok(fn().includes(needle), `${what} — transcript:\n${fn()}`);
+}
+
+async function checkModelPicker(c1: ReturnType<typeof makeClient>, c2: ReturnType<typeof makeClient>) {
+  const ui = c1.byId;
+  const open = ui["btn-model"], dialog = ui["model-picker"], apply = ui["model-apply"];
+  const models = ui["model-select"], levels = ui["thinking-select"];
+  assert.ok(open.disabled, "no model edits mid-turn");
+  const target = { provider: "local", id: "test/think", reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, xhigh: "extra" } };
+  bridgeCtx.scopedModels = [{ model: bridgeCtx.model }, { model: target, thinkingLevel: "high" }];
+  fakePi.setModel = async (model: any) => {
+    bridgeCtx.model = model;
+    emit("model_select", { model });
+    return true;
+  };
+  fakePi.setThinkingLevel = (level: string) => {
+    bridgeCtx.thinkingLevel = level;
+    emit("thinking_level_select", { level });
+  };
+  idle = true;
+  emit("agent_settled", {});
+  for (const c of [c1, c2]) {
+    await waitForText(() => String(c.byId["btn-model"].disabled), "false", 2000, "idle picker");
+    await c.byId["btn-model"].listeners.click();
+  }
+  assert.ok(dialog.open && apply.disabled && levels.disabled);
+  assert.equal(models.value, "0");
+  assert.equal(levels.value, "off");
+  models.value = "1";
+  models.listeners.change();
+  assert.deepEqual(levels.children.map((el) => el.value), ["low", "medium", "high", "xhigh"]);
+  assert.equal(levels.value, "high");
+  assert.ok(!levels.disabled && !apply.disabled);
+  levels.value = "xhigh";
+  levels.listeners.change();
+  const before = c1.transcript();
+  const save = apply.listeners.click();
+  assert.ok(apply.disabled, "no duplicate model submissions");
+  await save;
+  for (const c of [c1, c2]) {
+    await waitForText(() => c.byId["thinking-level"].textContent, "xhigh", 2000, "model and level reach both tabs");
+    assert.equal(c.byId["model-name"].textContent, "local/test/think");
+    assert.ok(!c.byId["model-picker"].open, "another tab's edit invalidates an open picker");
+  }
+  assert.equal(c1.transcript(), before, "model changes aren't prompts");
+  await open.listeners.click();
+  assert.ok(apply.disabled && levels.value === "xhigh");
+  levels.value = "low";
+  levels.listeners.change();
+  await apply.listeners.click();
+  await waitForText(() => c2.byId["thinking-level"].textContent, "low", 2000, "level-only edit");
+  // Even a request that ignores abort must not repopulate the closed picker.
+  const fetch = c1.sandbox.fetch;
+  let finish!: (r: Response) => void;
+  c1.sandbox.fetch = () => new Promise<Response>((ok) => { finish = ok; });
+  const pending = open.listeners.click();
+  idle = false;
+  emit("agent_start", {});
+  await waitForText(() => String(open.disabled), "true", 2000, "run closes picker");
+  finish(Response.json({ models: [] }));
+  await pending;
+  c1.sandbox.fetch = fetch;
+  assert.ok(!dialog.open && !models.children.length);
 }
 
 async function checkComposer(c: ReturnType<typeof makeClient>, view: string) {
@@ -335,7 +439,7 @@ async function checkReconnect({ sandbox, byId }: ReturnType<typeof makeClient>) 
   const fail = () => vm.runInContext("es.onerror()", sandbox);
   for (const delay of [1500, 3000, 6000, 12000, 22500, 22500]) {
     const probe = fail();
-    for (const id of ["input", "btn-send", "btn-queue", "btn-abort", "btn-stop"]) {
+    for (const id of ["input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-model"]) {
       assert.equal(byId[id].disabled, true, `${id} must disable immediately on disconnect`);
     }
     assert.ok(byId.clients.hidden, "don't show a stale client count");
@@ -407,6 +511,72 @@ async function checkHistory(c: ReturnType<typeof makeClient>) {
   await stale;
   c.sandbox.fetch = realFetch;
   assert.ok(older.hidden && !c.transcript().includes("stale history"));
+}
+
+async function checkSessionActions(c1: ReturnType<typeof makeClient>, c2: ReturnType<typeof makeClient>) {
+  const ui = c1.byId;
+  const dialog = ui["session-dialog"], confirm = ui["session-confirm"];
+  assert.ok(ui["btn-new"].disabled, "no switch while busy");
+  ui["btn-rename"].listeners.click();
+  assert.ok(dialog.open && confirm.disabled);
+  ui["session-name"].value = "UI name";
+  ui["session-name"].listeners.input();
+  await confirm.listeners.click();
+  await waitForText(() => c2.byId.meta.textContent, "UI name", 2000, "web rename reaches peers");
+  assert.equal(ui.input.value, "not sent", "rename leaves draft intact");
+  const other = c2.byId.input;
+  other.value = "/name test";
+  other.listeners.input();
+  await c2.byId["btn-send"].listeners.click();
+  await waitForText(c1.transcript, "Session name set: test", 2000, "name command result");
+  assert.equal(ui.meta.textContent, "test");
+  const enter = (text: string) => {
+    other.value = text;
+    other.listeners.input();
+    other.listeners.keydown({ key: "Enter", preventDefault() {} });
+  };
+  enter("/name");
+  await waitForText(c2.transcript, "Session name: test", 2000, "bare /name shows the name without editing");
+  await waitForText(() => String(!other.value), "true", 2000, "query cleared");
+  assert.doesNotMatch(c2.byId.toast.textContent, /queued/);
+  idle = true;
+  emit("agent_settled", {});
+  await waitForText(() => String(ui["btn-new"].disabled), "false", 2000, "idle enables switch");
+  ui["btn-new"].listeners.click();
+  assert.ok(dialog.open);
+  ui["session-cancel"].listeners.click();
+  assert.ok(!dialog.open && sessionId === "sid-repro");
+  const message = { role: "user", content: [{ type: "text", text: "fork this prompt" }, { type: "image", data: "secret" }] };
+  emit("message_start", { message });
+  emit("message_end", { message });
+  await waitForText(c1.transcript, "fork this prompt", 2000, "live fork source");
+  await waitForText(c2.transcript, "fork this prompt", 2000, "peer sees live fork source");
+  for (const action of ["new", "fork"]) {
+    enter("/" + action);
+    assert.ok(c2.byId["session-dialog"].open, `/${action} opens confirmation, not a prompt`);
+    if (action === "fork") assert.equal(c2.byId["fork-preview"].textContent, "fork this prompt");
+    c2.byId["session-cancel"].listeners.click();
+    assert.equal(other.value, "/" + action, "cancel leaves input unchanged");
+  }
+  other.value = "";
+  other.listeners.input();
+  const fork = ui.transcript.children.at(-1).children[0].children.at(-1);
+  assert.equal(fork.className, "fork");
+  fork.listeners.click();
+  assert.equal(ui["fork-preview"].textContent, "fork this prompt");
+  const switching = confirm.listeners.click();
+  assert.ok(confirm.disabled);
+  await switching;
+  await waitForText(() => ui.input.value, "fork this prompt", 2000, "fork draft");
+  await waitForText(() => vm.runInContext("metaState.sessionId", c2.sandbox), "web-fork", 2000, "peer follows fork");
+  assert.equal(other.value, "", "only initiating tab receives the fork draft");
+  assert.ok(!c1.transcript().includes("fork this prompt"));
+  assert.ok(c1.transcript().includes("original session transcript"));
+  assert.equal(vm.runInContext('savedDrafts.get("sid-repro").text', c1.sandbox), "not sent");
+  ui["btn-new"].listeners.click();
+  await confirm.listeners.click();
+  await waitForText(() => vm.runInContext("metaState.sessionId", c1.sandbox), "web-new", 2000, "new session");
+  assert.ok(!dialog.open && !ui.input.value && !c1.transcript().includes("original session transcript"));
 }
 
 async function replaceSession(reason: string) {
@@ -588,22 +758,27 @@ async function main() {
   assert.equal(transcript.scrollTop, 0, "don't pull a reader down from history");
 
   // 7. Metadata deltas compose, even when they arrive separately.
+  await checkModelPicker(c1, c2);
+  const modelName = () => c1.byId["model-name"].textContent;
+  const thinking = () => c1.byId["thinking-level"].textContent;
   emit("model_select", { model: { provider: "new", id: "model" } });
   emit("thinking_level_select", { level: "high" });
   emit("session_info_changed", { name: "renamed" });
   await waitForText(() => c1.byId.meta.textContent, "renamed", 2000, "metadata updated");
-  assert.match(c1.byId.meta.textContent, /renamed.*new\/model.*thinking:high/);
+  assert.equal(modelName(), "new/model");
+  assert.equal(thinking(), "thinking:high");
   const provider = "https://example.test/long/provider/path/v1";
   emit("model_select", { model: { provider, id: "distinctive-model" } });
   emit("thinking_level_select", { level: "low" });
-  await waitForText(() => c1.byId.meta.textContent, "thinking:low", 2000, "long model metadata");
-  assert.match(c1.byId.meta.textContent, /renamed.*…\/distinctive-model.*thinking:low/);
-  assert.ok(!c1.byId.meta.textContent.includes(provider));
+  await waitForText(thinking, "thinking:low", 2000, "long model metadata");
+  assert.match(c1.byId.meta.textContent, /renamed/);
+  assert.equal(modelName(), "…/distinctive-model");
+  assert.ok(c1.byId["btn-model"].title.includes(`${provider}/distinctive-model`));
   assert.ok(c1.byId.meta.title.includes(`${provider}/distinctive-model`), "hover preserves the full ID");
   const longId = "model-" + "x".repeat(80) + "-v42";
   emit("model_select", { model: { provider: "fake", id: longId } });
-  await waitForText(() => c1.byId.meta.textContent, "-v42", 2000, "long model suffix");
-  assert.match(c1.byId.meta.textContent, /fake\/model-…x{24}-v42/);
+  await waitForText(modelName, "-v42", 2000, "long model suffix");
+  assert.match(modelName(), /fake\/model-…x{24}-v42/);
   assert.ok(c1.byId.meta.title.includes(longId));
 
   // Tool results carry IDs, not arguments. Reconnect after one parallel call
@@ -711,6 +886,7 @@ async function main() {
 
   await waitForText(c2.transcript, "original session transcript", 2000, "second tab resumed");
   assert.match(c1.byId["client-list"].textContent, /My phone/, "handoff preserves clients");
+  await checkSessionActions(c1, c2);
   await checkReconnect(c2);
   await waitForText(() => c1.byId["client-count"].textContent, "1 client", 2000, "named client disconnected");
   assert.ok(!c1.byId["client-list"].textContent.includes("My phone"));
@@ -727,7 +903,7 @@ async function main() {
   await webCommand("stop", bridgeCtx);
   await replaceSession("reload");
   assert.equal(handlers.message_start, undefined, "--web stays off after command stop");
-  console.log("\n[repro] PASS — stream, tools, pagination, errors, scroll, composer, drafts, clients, reconnect, handoff and stop");
+  console.log("\n[repro] PASS — stream, tools, pagination, errors, scroll, model picker, composer, drafts, clients, session controls, reconnect, handoff and stop");
   process.exit(0);
 }
 

@@ -13,6 +13,9 @@ tmux → pi TUI (unchanged, yours)
                    ├─ GET  /api/history   previous page of the current branch
                    ├─ GET  /api/stream    SSE live event stream
                    ├─ HEAD /api/stream    check token and stream availability
+                   ├─ GET  /api/models    available models and thinking levels
+                   ├─ POST /api/model     change model and/or thinking for this session
+                   ├─ POST /api/session   confirm a new session or fork
                    ├─ POST /api/message   send | steer | follow-up
                    ├─ POST /api/abort     stop the current run
                    └─ POST /api/stop      stop the web server
@@ -22,6 +25,8 @@ tmux → pi TUI (unchanged, yours)
 
 - **Live mirror** — streaming assistant text + thinking, tool calls with args/results, model/thinking changes, compaction, session name
 - **Full control from the web** — send prompts, steer mid-run, queue follow-ups, abort the current run, and run `/commands` (extension commands, prompt templates, skills) with an autocomplete dropdown
+- **Session actions** — rename the current session, start a fresh one, or fork from an earlier user message
+- **Session model picker** — change the model or thinking level when pi is idle, without changing defaults for new sessions
 - **Both clients at once** — web input appears in the TUI as a normal user message (with a "web" badge in the web view; the TUI shows a "message sent from web" notification)
 - **Auth** — random per-start token; the URL with token is printed on demand via `/web status` (the one-time start note shows only the port; no persistent status line). All API routes require it.
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
@@ -82,7 +87,15 @@ In any pi TUI session (e.g. inside tmux):
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP (v4/v6), `0.0.0.0`, `::`, or `tailscale` (v4+v6). |
 
 
-**From the web:** type `/` in the composer — a dropdown lists the dispatchable commands (extension commands, prompt templates, skills; Enter/Tab completes). Extension commands run immediately, even while the agent is busy. Templates and skills expand into a message. Pi's built-in TUI commands (`/new`, `/model`, `/compact`, …) are terminal-only.
+**From the web:** type `/` in the composer to see session actions, extension commands, prompt templates and skills. Tab completes a command. Extension commands run immediately, even while the agent is busy. Templates and skills expand into a message. Other built-in commands such as `/model`, `/resume` and `/compact` are terminal-only.
+
+| Session action | In the browser | Composer shortcut |
+|---|---|---|
+| Rename | Click the session name (or **Untitled session**) and save the new name. | `/name test` sets it; `/name` shows it. |
+| New session | Click **+ New session** and confirm. This doesn’t delete the old session. | `/new` opens the same confirmation. |
+| Fork | Click **Fork** on a user message and confirm. The new session contains the conversation **before** that message. | `/fork` lets you choose from loaded user messages. Use **Load older messages** to go further back. |
+
+New and Fork are available only when pi is idle. Both switch the terminal and every connected tab. Fork puts the selected message’s text in the initiating tab’s composer and replaces the terminal editor text, just like pi’s `/fork`. Nothing is sent automatically. These three session commands never go to the model.
 
 Run `/web status` or `/web url` in the terminal or browser to show the listening addresses and port in connected tabs. Choose **Copy URL with token** for a private link. If your browser blocks clipboard access, copy it from the dialog instead. The token stays out of the web transcript. Other extension command notifications still appear only in the terminal.
 
@@ -90,7 +103,9 @@ While a submission is pending, you can keep typing. Enter, Send and Follow-up wo
 
 The browser disables controls while disconnected and until it receives a fresh snapshot. It retries automatically after 1–2 seconds, then at increasing randomized intervals up to 30 seconds. If the token changed, enter the new one from `/web status`.
 
-The header shortens long model IDs; hover over the metadata for the full ID. Tap the **client count** to see connected tabs. Append `&name=iPad` to a URL from `/web status` to label a tab. Labels stay in the URL and are visible to other connected clients, so don't put secrets in them. At **5/5 full**, additional tabs retry until a connection frees up.
+**Change model or thinking level:** When pi is idle, tap the **model name ▾** in the header. Choose a model, a thinking level, or both, then **Apply**. The picker uses your session's scoped models (`--models` or `enabledModels`) or all available models if unscoped. For long lists, filter by model ID or provider. Only supported thinking levels appear; a fixed level such as `off` is shown but can't be changed. On a switch, keep the suggested level or **Use pi default** to let pi choose. Changes sync with the terminal and other tabs and are saved with this session, not as defaults for new sessions.
+
+The header shortens long model IDs; hover over the model for the full ID. Tap the **client count** to see connected tabs. Append `&name=iPad` to a URL from `/web status` to label a tab. Labels stay in the URL and are visible to other connected clients, so don't put secrets in them. At **5/5 full**, additional tabs retry until a connection frees up.
 
 Long sessions open at the latest **100 entries**. Scroll to the top and choose **Load older messages** to prepend another page without losing your place. Pages can be slightly larger to keep tool calls with their results. Reconnecting or switching branches starts back at the newest page.
 
@@ -153,12 +168,12 @@ Omit `token` to generate a random one on each start. For a fixed URL, use a long
 |---|---|
 | Not started (default) | Nothing. The extension only registers a command, flags, and event handlers that no-op. |
 | Running, no browser open | One idle `node:http` server (~few MB RSS, ~0 CPU). Event forwarding is skipped entirely when no client is connected. |
-| Browser open | One recent page on connect/reconnect, then small assistant deltas and batched tool previews. Closed tool rows don't redraw output. |
+| Browser open | One recent page on connect/reconnect, then small assistant deltas and batched tool previews. Closed tool rows don't redraw output. The model list loads only when you open the picker. |
 
 ## How it works
 
 - The extension walks back from the current leaf just far enough to fill a page, then forwards normalized events over SSE. Older pages are fetched on demand. `GET /api/state` still returns the full current branch for API clients.
-- Web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` and `expandPromptTemplates: true` — the same path as terminal input, so both clients share one session and pi's normal queueing + slash-command semantics.
+- Ordinary web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` and `expandPromptTemplates: true` — the same path as terminal input, so both clients share one session and pi's normal queueing + slash-command semantics.
 - During session replacement the server drops its old pi context, keeps browser streams open, then sends `session_changed` with the new snapshot. Session requests briefly return 503 during the switch. On quit it stops immediately; if no replacement takes over, it stops after 30 seconds.
 
 ## Docs

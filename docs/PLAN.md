@@ -8,6 +8,8 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Current status: unreleased, pi 1.10.0
 
+- ✅ Session controls: click the title to rename, confirm a new session, or fork before a user message. `/name`, `/new` and `/fork` work in the web composer. Verified in two Chromium tabs and a real pi TUI with synthetic history and no model calls.
+- ✅ Added an idle-only model and thinking-level picker. Verified scoped and unscoped choices, filtering, live two-tab and TUI updates, and mobile layout in Chromium with an isolated pi 1.10.0 session and no model calls.
 - ✅ `/web status` and `/web url` show listening addresses in connected tabs. Private URLs are assembled locally on copy, not broadcast on SSE.
 - ✅ Paged long branches and added low-CPU live tool previews. Chromium checks with 10,000 entries fetched 100 on connect and preserved the reader's position when prepending history. A burst of 5,000 updates produced one preview batch.
 - ✅ Centered tool rows with the transcript and restored commands, paths and edit details for history and mid-tool connections. Live and replayed results match their calls by ID.
@@ -65,13 +67,12 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 - ⬜ **Image upload** in composer (base64 → `sendUserMessage` image content); render inbound images (currently placeholder).
 - ✅ **Tool streaming preview** — text-only tails in expandable rows, batched at most four times per second. No preview work without viewers.
 - ✅ **Long transcripts** — newest 100 entries on connect, previous pages on demand via **Load older messages**. Direct `/api/state` still returns the full branch.
-- ⬜ **Theme** — respect `prefers-color-scheme` (dark today only).
 
 ### Q2 — features
 
-- ✅ **Slash commands from web** — composer dispatches `/cmd` via `sendUserMessage({ expandPromptTemplates: true })` (TUI semantics: extension commands run immediately even while busy, skills/templates expand to messages, unknown `/text` stays literal); dropdown from `pi.getCommands()` (in the snapshot); `command` echo event on the wire; built-in TUI commands remain terminal-only.
-- ⬜ **Session actions from web** — `new session`, `rename` (`pi.setSessionName`), maybe `fork`; keep current-session-only scope for *viewing* but allow lifecycle actions.
-- ⬜ **Model/thinking control from web** — pick from `ctx.scopedModels` / set thinking level.
+- ✅ **Slash commands from web** — autocomplete combines `pi.getCommands()` with the three supported session actions. Other built-in TUI commands remain terminal-only.
+- ✅ **Session actions from web** — rename via `pi.setSessionName`, new session and fork via command context. Viewing remains current-session-only.
+- ✅ **Model/thinking control from web** — load scoped or available models on demand, offer supported levels, and apply only to the current session.
 - ⬜ **Read-only token** — second token type that enables state/stream but rejects message/abort/stop (for sharing a view).
 - ⬜ **HTTPS via tailscale serve** — document (or one-shot `tailscale serve --bg`) to terminate TLS on the tailnet.
 - ⬜ **`/web token`** — regenerate token at runtime (invalidates existing tabs).
@@ -85,6 +86,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 
 ## Non-goals (explicit scope decisions)
 
+- ➖ **Light theme** — keep the web UI dark regardless of system preference.
 - ➖ **Multi-session dashboard / session picker** — user chose "current session only".
 - ➖ **Pixel-perfect TUI mirror** (xterm.js + tmux `pipe-pane`) — structured transcript view chosen; raw-keystroke input has no steer/followUp/stop semantics.
 - ➖ **Remote machine execution** (ssh.ts-style tool delegation) — different product.
@@ -96,5 +98,5 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 
 1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens). `test/repro-midstream-connect.ts` — same harness class but boots the **real web UI**: mid-stream connect / reconnect regression (in-flight message visibility).
 2. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
-3. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
+3. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → rename, start a new session, `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
 4. Check browser rendering with synthetic events or a saved transcript. Never call a model in tests.

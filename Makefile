@@ -66,11 +66,16 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	done; \
 	curl -fsS -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state | grep -q '"name":"web"' || { echo 'FAIL: no /web after reload'; exit 1; }; \
 	echo 'session handoff OK (/new + /reload on same stream)'; \
+	view=$$(curl -fsS -H 'x-pi-remote-token: $(TOKEN)' http://127.0.0.1:$(PORT)/api/state | node -pe 'const s=JSON.parse(require("node:fs").readFileSync(0)); if (!s.commands.some(c=>c.name==="name" && c.source==="builtin")) throw Error("no web /name"); s.viewId'); \
+	curl -fsS -H 'x-pi-remote-token: $(TOKEN)' -H "x-pi-remote-view: $$view" -H 'content-type: application/json' -d '{"text":"/name Browser test"}' http://127.0.0.1:$(PORT)/api/message | grep -q '"sessionName":"Browser test"' || { echo 'FAIL: web rename'; exit 1; }; \
+	curl --max-time 10 -fsS -H 'x-pi-remote-token: $(TOKEN)' -H "x-pi-remote-view: $$view" -H 'content-type: application/json' -d '{"action":"new","confirmed":true}' http://127.0.0.1:$(PORT)/api/session | grep -q '"ok":true' || { echo 'FAIL: web new session'; exit 1; }; \
+	grep -q '"type":"session_name","name":"Browser test"' "$$D/sse.log" && test "$$(grep -c '"type":"session_changed","reason":"new"' "$$D/sse.log")" -eq 2 || { echo 'FAIL: web session actions lost SSE'; exit 1; }; \
+	echo 'web rename + new session OK'; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web status"}' http://127.0.0.1:$(PORT)/api/message); \
 	if [ "$$code" != "202" ]; then echo "FAIL: /web status from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 1; \
 	kill $$SSEPID 2>/dev/null || true; \
-	if ! grep -q '"type":"command"' "$$D/sse.log"; then echo "FAIL: no command echo on SSE"; exit 1; fi; \
+	if ! grep -q '"type":"command","text":"/web status"' "$$D/sse.log"; then echo "FAIL: no command echo on SSE"; exit 1; fi; \
 	grep -F '"type":"web_status"' "$$D/sse.log" | grep -Fq 'http://localhost:$(PORT)' || { echo 'FAIL: missing status result on SSE'; exit 1; }; \
 	if grep -Fq '$(TOKEN)' "$$D/sse.log"; then echo 'FAIL: token in SSE output'; exit 1; fi; \
 	if ! tmux capture-pane -t "$$S" -p | grep -q "pi-remote: running"; then echo "FAIL: /web status output missing in TUI"; exit 1; fi; \

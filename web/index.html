@@ -16,7 +16,34 @@ html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
 #header { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
 #header .title { font-weight: 600; white-space: nowrap; }
-#meta { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#context { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 3px 10px; }
+#session-tools { display: flex; align-items: center; gap: 8px; flex: 1 1 300px; min-width: 0; }
+#btn-rename { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; background: transparent; border-color: transparent; }
+#btn-rename::after { content: "✎"; color: var(--accent); }
+#cwd { flex: 1 1 60px; min-width: 0; }
+#btn-new { padding: 7px 10px; font-size: 12px; color: var(--accent); }
+#btn-model { display: flex; align-items: center; gap: 8px; max-width: 100%; flex: none; padding: 7px 10px; font: 12px/1.5 var(--mono); color: var(--accent); }
+#btn-model::after { content: "▾"; }
+#btn-model:disabled { opacity: .75; }
+#model-name, #meta, #cwd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#thinking-level, #cwd { color: var(--dim); font-size: 12px; }
+#thinking-level:empty { display: none; }
+dialog { color-scheme: dark; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(460px, 94vw); padding: 20px; }
+dialog::backdrop { background: rgba(6, 9, 14, .76); }
+dialog h2 { font-size: 17px; margin: 0; }
+dialog .hint { font-size: 13px; color: var(--dim); }
+dialog label { display: block; margin: 16px 0 5px; font-weight: 600; }
+dialog select, dialog input { width: 100%; background: var(--bg); color: var(--text); padding: 9px; border: 1px solid var(--border); border-radius: 7px; font: inherit; }
+dialog select:disabled { color: var(--dim); }
+#model-search { margin-bottom: 6px; }
+#model-id { overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
+dialog .hint:not(:empty) { margin-top: 6px; }
+dialog .error { color: var(--err); }
+dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; gap: 8px; }
+#fork-preview { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px; margin-top: 12px; padding: 10px; max-height: 25vh; overflow: auto; }
+.fork { margin-left: auto; padding: 3px 10px; color: var(--dim); font-size: 12px; }
+.fork:hover { color: var(--accent); }
+#transcript.locked .fork { visibility: hidden; }
 #status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
 #status-dot.busy { background: var(--ok); animation: pulse 1.2s infinite; }
 #connection, #clients { color: var(--dim); font-size: 12px; white-space: nowrap; }
@@ -48,7 +75,7 @@ details.tool.live summary::after { content: " · live"; color: var(--ok); }
 details.tool .args, details.tool .result { white-space: pre-wrap; word-break: break-word; color: var(--dim); margin-top: 4px; max-height: 300px; overflow-y: auto; }
 details.tool .result .head { color: var(--text); }
 .compaction { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0; }
-.cmdline { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0; }
+.cmdline { text-align: center; color: var(--dim); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
 .cmdline code { font-family: var(--mono); color: var(--text); }
 .web-status { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
 .web-status .address { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; }
@@ -75,8 +102,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
 @media (max-width: 700px) {
   #header { flex-wrap: wrap; gap: 4px 8px; padding: 7px 10px; }
-  #meta { order: 1; flex: 1 1 100%; }
-  #meta:empty { display: none; }
+  #context { order: 1; flex: 1 1 100%; }
+  dialog select, dialog input { font-size: 16px; }
   #composer .row { flex-wrap: wrap; }
   #input { flex: 1 1 100%; }
   #composer .row button { flex: 1 1 auto; }
@@ -86,7 +113,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   #btn-stop { font-size: 12px; padding-inline: 6px; }
   #connection { font-size: 11px; }
 }
-#toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
+#toast { position: absolute; bottom: calc(100% + 8px); left: 50%; width: max-content; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
 #toast.show { opacity: 1; }
 #overlay { position: fixed; inset: 0; background: rgba(10, 12, 16, .92); display: flex; align-items: center; justify-content: center; z-index: 10; }
 #overlay[hidden] { display: none; } /* display:flex above would otherwise override the UA [hidden] rule */
@@ -101,7 +128,16 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   <div id="status-dot" title="agent status"></div>
   <span class="title">pi-remote</span>
   <span id="connection" role="status">connecting…</span>
-  <span id="meta"></span>
+  <div id="context">
+    <button id="btn-model" aria-haspopup="dialog" aria-label="Change model and thinking level" aria-describedby="model-name thinking-level" disabled>
+      <span id="model-name">Model</span><span id="thinking-level"></span>
+    </button>
+    <div id="session-tools">
+      <button id="btn-rename" aria-label="Rename session" aria-describedby="meta" aria-haspopup="dialog" title="Rename session" disabled><span id="meta">Untitled session</span></button>
+      <span id="cwd"></span>
+      <button id="btn-new" aria-haspopup="dialog" disabled>+ New session</button>
+    </div>
+  </div>
   <span style="flex:1"></span>
   <details id="clients" hidden>
     <summary id="client-count" aria-live="polite" title="Connected clients"></summary>
@@ -111,6 +147,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
 </header>
 <div id="transcript"><button id="btn-older" hidden>Load older messages</button></div>
 <div id="composer">
+  <div id="toast" role="status"></div>
   <div id="cmd-list" hidden></div>
   <button id="btn-restore" hidden>Restore draft from this session</button>
   <div class="row">
@@ -120,7 +157,39 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
     <button id="btn-abort" title="Abort the current run">Stop</button>
   </div>
 </div>
-<div id="toast"></div>
+<dialog id="session-dialog" aria-labelledby="session-title" aria-describedby="session-hint">
+  <h2 id="session-title"></h2>
+  <div class="hint" id="session-hint"></div>
+  <div id="name-field" hidden>
+    <label for="session-name">Session name</label>
+    <input id="session-name" maxlength="200" autocomplete="off" placeholder="Untitled session">
+  </div>
+  <div id="fork-field" hidden>
+    <label for="fork-select">Loaded messages · newest first</label>
+    <select id="fork-select"></select>
+  </div>
+  <div id="fork-preview" hidden></div>
+  <div id="session-note" class="hint" role="status"></div>
+  <div class="actions">
+    <button id="session-cancel" autofocus>Cancel</button>
+    <button id="session-confirm" class="primary"></button>
+  </div>
+</dialog>
+<dialog id="model-picker" aria-labelledby="model-title">
+  <h2 id="model-title">Model and thinking</h2>
+  <div class="hint">Changes apply only to this session.</div>
+  <label for="model-select">Model</label>
+  <input id="model-search" type="search" aria-label="Filter models" placeholder="Filter by model or provider" autocomplete="off" spellcheck="false" hidden>
+  <select id="model-select" disabled></select>
+  <div id="model-id" class="hint"></div>
+  <label for="thinking-select">Thinking level</label>
+  <select id="thinking-select" disabled></select>
+  <div id="model-note" role="status" class="hint"></div>
+  <div class="actions">
+    <button id="model-cancel">Cancel</button>
+    <button id="model-apply" class="primary" disabled>Apply</button>
+  </div>
+</dialog>
 <div id="overlay" hidden>
   <div class="box">
     <h3 style="margin:0 0 10px">pi-remote</h3>
@@ -148,6 +217,12 @@ if (query.has("t")) {
 }
 let busy = false, connected = false, stopped = false, stopping = false, sending = false;
 let metaState = {};
+const btnModel = $("btn-model"), modelDialog = $("model-picker"), modelSearch = $("model-search");
+const modelSelect = $("model-select"), thinkingSelect = $("thinking-select"), modelApply = $("model-apply");
+let picker = null;
+const btnRename = $("btn-rename"), btnNew = $("btn-new"), sessionDialog = $("session-dialog");
+const nameInput = $("session-name"), forkSelect = $("fork-select"), sessionConfirm = $("session-confirm");
+let sessionAction = null, sessionControls = false;
 const savedDrafts = new Map(); // Last unsent draft per session, only in this tab's memory.
 let editVersion = 0;
 const INITIAL_RETRY_MS = 2000, MAX_RETRY_MS = 30000;
@@ -185,17 +260,31 @@ function updateControls() {
   btnQueue.disabled = !ready || sending || !busy;
   btnAbort.disabled = !ready || !busy;
   btnStop.disabled = !ready;
+  btnModel.disabled = !ready || busy || sending;
+  btnRename.disabled = !ready || !sessionControls || sending;
+  btnNew.disabled = btnRename.disabled || busy;
+  transcript.classList.toggle("locked", btnNew.disabled);
   btnOlder.disabled = !ready || !!historyRequest;
   $("btn-restore").hidden = !ready || sending || !!inputEl.value || !savedDrafts.has(metaState.sessionId);
 }
 function setBusy(b) {
   busy = b;
+  if (busy && sessionAction && sessionAction.action !== "rename" && !sessionAction.pending) {
+    closeSessionDialog();
+    toast("Wait for pi to finish before switching sessions.");
+  }
+  if (busy && picker && !picker.saving) {
+    closePicker();
+    toast("Pi started working. Change the model when idle.");
+  }
   btnSend.textContent = busy ? "Steer" : "Send";
   updateControls();
 }
 function setConnection(status) {
   connected = status === "connected";
   if (!connected) {
+    closeSessionDialog();
+    closePicker();
     cancelHistory();
     hideCmdList();
     $("clients").hidden = true;
@@ -225,11 +314,21 @@ function shortModel(model) {
   return id.slice(0, 11).join("") + "…" + id.slice(-28).join("");
 }
 function updateMeta(s) {
+  if (picker && !picker.saving && (s.model !== metaState.model || s.thinkingLevel !== metaState.thinkingLevel)) {
+    closePicker();
+    toast("Model or thinking level changed elsewhere. Reopen to edit.");
+  }
+  if (sessionAction?.action === "rename" && !sessionAction.pending && s.sessionName !== metaState.sessionName) {
+    closeSessionDialog();
+    toast("Session renamed elsewhere. Reopen to edit.");
+  }
   metaState = s;
-  const thinking = s.thinkingLevel && s.thinkingLevel !== "off" ? "thinking:" + s.thinkingLevel : "";
-  const parts = (model) => [s.sessionName, model, thinking, s.cwd].filter(Boolean);
-  $("meta").textContent = parts(shortModel(s.model)).join("  ·  ");
-  $("meta").title = parts(s.model).join("\n");
+  $("model-name").textContent = shortModel(s.model) || "Choose model";
+  $("thinking-level").textContent = s.model && s.thinkingLevel ? "thinking:" + s.thinkingLevel : "";
+  btnModel.title = [s.model, "Change model and thinking level when idle"].filter(Boolean).join("\n");
+  $("meta").textContent = s.sessionName || "Untitled session";
+  $("cwd").textContent = $("cwd").title = s.cwd || "";
+  $("meta").title = [s.sessionName, s.model, s.thinkingLevel, s.cwd].filter(Boolean).join("\n");
 }
 function atBottom() {
   return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
@@ -237,6 +336,242 @@ function atBottom() {
 function pinBottom() {
   transcript.scrollTop = transcript.scrollHeight;
 }
+
+// ---------------------------------------------------------- session actions
+
+function closeSessionDialog() {
+  if (!sessionAction) return;
+  clearTimeout(sessionAction.timer);
+  sessionAction.request?.abort();
+  sessionAction = null;
+  sessionDialog.close();
+  forkSelect.textContent = $("fork-preview").textContent = nameInput.value = "";
+}
+function showForkPreview() {
+  const text = sessionAction.targets.get(forkSelect.value).textContent;
+  $("fork-preview").textContent = text.slice(0, 1000) + (text.length > 1000 ? "…" : "") || "[No text in this message]";
+}
+function openSessionDialog(action, button, slash = false) {
+  const rename = action === "rename", fork = action === "fork";
+  if (sessionAction || (rename ? btnRename : btnNew).disabled) return;
+  const targets = new Map();
+  if (fork) {
+    // A row already identifies its target. Only /fork needs to list the page.
+    const buttons = button ? [button] : Array.from(transcript.querySelectorAll("button.fork")).reverse();
+    if (!buttons.length) return toast("No user messages to fork. Try loading older messages.");
+    for (const btn of buttons) {
+      const body = btn.closest(".user").querySelector(".body");
+      targets.set(btn.value, body);
+      addOption(forkSelect, btn.value, body.textContent.slice(0, 90).replace(/\s+/g, " ") || "[No text]");
+    }
+    forkSelect.value = buttons[0].value;
+  }
+  sessionAction = { action, targets, slash, from: metaState.viewId, pending: false };
+  $("session-title").textContent = rename ? "Rename session" : fork ? "Fork from this message?" : "Start a new session?";
+  $("session-hint").textContent = rename ? "" : fork
+    ? "All tabs and the terminal will switch to a copy of the conversation before this message. Its text opens here as a draft and replaces the terminal draft. Nothing is sent."
+    : "The terminal and all connected tabs will switch to a blank session. The current session won’t be deleted.";
+  $("name-field").hidden = !rename;
+  $("fork-field").hidden = !fork || !!button;
+  $("fork-preview").hidden = !fork;
+  if (fork) showForkPreview();
+  nameInput.value = metaState.sessionName || "";
+  nameInput.disabled = forkSelect.disabled = $("session-cancel").disabled = false;
+  sessionConfirm.textContent = rename ? "Save name" : fork ? "Fork session" : "Start new session";
+  sessionConfirm.disabled = rename;
+  $("session-note").textContent = "";
+  $("session-note").classList.remove("error");
+  hideCmdList();
+  sessionDialog.showModal();
+  if (rename) { nameInput.focus(); nameInput.select(); }
+}
+// The replacement snapshot and POST acknowledgement travel independently.
+// Restore the selected text only in the initiating tab, on the confirmed view.
+function finishSwitch() {
+  const task = sessionAction;
+  if (!task?.to || metaState.viewId === task.from) return;
+  closeSessionDialog();
+  if (task.to === metaState.viewId && task.draft && !inputEl.value) {
+    replaceInput(task.draft);
+    inputEl.focus();
+  }
+}
+async function confirmSession() {
+  const task = sessionAction;
+  if (!task || task.pending || sessionConfirm.disabled || task.from !== metaState.viewId) return;
+  const rename = task.action === "rename";
+  const entryId = forkSelect.value;
+  if (task.action === "fork") task.draft = task.targets.get(entryId).textContent;
+  const note = $("session-note");
+  task.pending = true;
+  nameInput.disabled = forkSelect.disabled = sessionConfirm.disabled = $("session-cancel").disabled = true;
+  note.textContent = rename ? "Saving…" : "Switching… Check the terminal if pi asks for confirmation.";
+  task.request = new AbortController();
+  task.timer = setTimeout(() => {
+    if (sessionAction !== task) return;
+    closeSessionDialog();
+    toast("No confirmation yet. Check the pi terminal before trying again.");
+  }, 30000);
+  try {
+    const r = await postToView(rename ? "/api/message" : "/api/session", rename
+      ? { text: `/name ${nameInput.value.trim()}` }
+      : { action: task.action, confirmed: true, entryId: entryId || undefined }, task.request.signal);
+    const data = await r.json();
+    if (task !== sessionAction) return;
+    if (r.status === 401) return showTokenOverlay("Unauthorized — enter the current token.");
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    if (rename) return closeSessionDialog();
+    task.to = data.viewId;
+    finishSwitch();
+  } catch (err) {
+    if (task !== sessionAction) return;
+    clearTimeout(task.timer);
+    if (task.from !== metaState.viewId) return closeSessionDialog();
+    task.pending = false;
+    if (rename) nameInput.disabled = false;
+    $("session-cancel").disabled = false;
+    note.classList.add("error");
+    note.textContent = `Session action failed: ${err.message}`;
+  }
+}
+btnRename.addEventListener("click", () => openSessionDialog("rename"));
+btnNew.addEventListener("click", () => openSessionDialog("new"));
+forkSelect.addEventListener("change", showForkPreview);
+nameInput.addEventListener("input", () => {
+  const name = nameInput.value.trim();
+  sessionConfirm.disabled = !name || name === metaState.sessionName;
+});
+nameInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); confirmSession(); }
+});
+sessionConfirm.addEventListener("click", confirmSession);
+$("session-cancel").addEventListener("click", closeSessionDialog);
+sessionDialog.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  if (!sessionAction?.pending) closeSessionDialog();
+});
+
+// ------------------------------------------------- session model and thinking
+
+function closePicker() {
+  if (!picker) return;
+  picker.request.abort();
+  picker = null;
+  modelDialog.close();
+  modelSelect.textContent = thinkingSelect.textContent = $("model-id").textContent = "";
+}
+function addOption(select, value, label) {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = label;
+  select.appendChild(option);
+}
+function isCurrent(model) {
+  const active = picker.current;
+  return active && model.provider === active.provider && model.id === active.id;
+}
+function updateApply() {
+  const model = picker.models[modelSelect.value];
+  modelApply.disabled = !model || (isCurrent(model) && (!thinkingSelect.value || thinkingSelect.value === picker.current.thinkingLevel));
+}
+function showLevels() {
+  const model = picker.models[modelSelect.value];
+  thinkingSelect.textContent = "";
+  thinkingSelect.disabled = !model || model.levels.length < 2;
+  const full = model ? `${model.provider}/${model.id}` : "";
+  $("model-id").textContent = full.length > 32 ? full : "";
+  if (model) {
+    let selected = isCurrent(model) ? picker.current.thinkingLevel : model.preferred;
+    if (model.levels.length === 1) selected = model.levels[0];
+    if (!model.levels.includes(selected)) {
+      // Omit the level on switch so pi can apply its per-model settings.
+      addOption(thinkingSelect, "", "Use pi default");
+      selected = "";
+    }
+    for (const level of model.levels) addOption(thinkingSelect, level, level);
+    thinkingSelect.value = selected;
+  }
+  updateApply();
+}
+function showModels() {
+  const filter = modelSearch.value.trim().toLowerCase();
+  const previous = modelSelect.value;
+  modelSelect.textContent = "";
+  let selected = "";
+  picker.models.forEach((model, i) => {
+    if (!`${model.provider}/${model.id}`.toLowerCase().includes(filter)) return;
+    const key = String(i); // Never split provider/model strings: both may contain '/'.
+    addOption(modelSelect, key, `${model.id} · ${model.provider}`);
+    if (key === previous || (!selected && isCurrent(model))) selected = key;
+  });
+  const count = modelSelect.children.length;
+  if (!selected) addOption(modelSelect, "", count ? `Choose a model (${count})` : "No matching models");
+  modelSelect.value = selected;
+  modelSelect.disabled = !count || (count === 1 && !!selected && !filter);
+  // Keep an edited level if the search still includes the same model.
+  if (!selected || previous !== selected || !thinkingSelect.children.length) showLevels();
+}
+async function requestModel(change) {
+  const p = picker;
+  const note = $("model-note");
+  note.classList.remove("error");
+  note.textContent = change ? "Applying…" : "Loading models…";
+  p.saving = !!change;
+  $("model-cancel").disabled = p.saving;
+  modelSearch.disabled = modelSelect.disabled = thinkingSelect.disabled = modelApply.disabled = true;
+  // Never trap the user in a modal if a provider's auth check stalls.
+  const timeout = setTimeout(() => p.request.abort(), 20000);
+  try {
+    const r = await api(change ? "/api/model" : "/api/models", {
+      method: change ? "POST" : "GET", body: JSON.stringify(change),
+      headers: { "x-pi-remote-view": metaState.viewId }, signal: p.request.signal,
+    });
+    const data = await r.json().catch(() => ({}));
+    if (p !== picker) return;
+    if (r.status === 401) return showTokenOverlay("Unauthorized — enter the current token.");
+    if (r.status === 404) throw new Error("Restart /web in the terminal to enable model changes.");
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    // The existing model/thinking SSE events update all tabs, including this one.
+    if (change) return closePicker();
+    p.current = data.current;
+    p.models = data.models;
+    note.textContent = p.models.length ? "" : "No models available. Check /login in the terminal.";
+    modelSearch.hidden = p.models.length <= 12;
+    modelSearch.disabled = false;
+    showModels();
+    if (!modelSelect.disabled) modelSelect.focus();
+    else if (!thinkingSelect.disabled) thinkingSelect.focus();
+  } catch (err) {
+    if (p !== picker) return;
+    p.saving = false;
+    $("model-cancel").disabled = false;
+    note.classList.add("error");
+    note.textContent = p.request.signal.aborted ? "Timed out. Check the active model before retrying." : `Model settings: ${err.message}`;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+btnModel.addEventListener("click", () => {
+  if (btnModel.disabled || picker) return;
+  picker = { request: new AbortController() };
+  modelSearch.hidden = true;
+  modelSearch.value = "";
+  modelDialog.showModal();
+  return requestModel();
+});
+modelSearch.addEventListener("input", showModels);
+modelSelect.addEventListener("change", showLevels);
+thinkingSelect.addEventListener("change", updateApply);
+modelApply.addEventListener("click", () => {
+  if (modelApply.disabled || !picker) return;
+  const { provider, id } = picker.models[modelSelect.value];
+  return requestModel({ current: picker.current, provider, id, thinkingLevel: thinkingSelect.value || undefined });
+});
+$("model-cancel").addEventListener("click", closePicker);
+modelDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (!picker?.saving) closePicker();
+});
 
 // ------------------------------------------------- markdown (safe, DOM-based)
 
@@ -394,10 +729,10 @@ function addCompaction(entry, root) {
   div.textContent = `— context compacted (${entry.tokensBefore ?? "?"} tokens before) —`;
   root.appendChild(div);
 }
-function addCmdLine(text) {
+function addCmdLine(text, result) {
   const div = document.createElement("div");
   div.className = "cmdline";
-  div.textContent = `— command: ${text} —`;
+  div.textContent = result || `— command: ${text} —`;
   transcript.appendChild(div);
 }
 
@@ -431,11 +766,21 @@ function addWebStatus({ text, urls }) {
   transcript.appendChild(block);
 }
 
-function addUserMessage(message, source, root = transcript) {
+function addUserMessage(message, source, root, forkId) {
   const div = document.createElement("div");
   div.className = "msg user";
   const badge = source === "interactive" ? "terminal" : source === "extension" ? "web" : source || undefined;
-  div.appendChild(msgLabel("you", badge));
+  const label = msgLabel("you", badge);
+  if (forkId) {
+    const fork = document.createElement("button");
+    fork.className = "fork";
+    fork.textContent = "Fork";
+    fork.title = "Fork session before this message";
+    fork.value = forkId;
+    fork.addEventListener("click", () => openSessionDialog("fork", fork));
+    label.appendChild(fork);
+  }
+  div.appendChild(label);
   const body = document.createElement("div");
   body.className = "body";
   body.textContent = textOf(message.content);
@@ -613,12 +958,15 @@ function addAssistantMessage(message, streaming, page = livePage) {
 }
 
 function renderSnapshot(s, reason) {
+  closePicker();
+  if (!sessionAction?.pending || sessionAction.action === "rename") closeSessionDialog();
+  sessionControls = !!s.commands?.some((c) => c.source === "builtin" && c.name === "name");
   const sameSession = s.sessionId && s.sessionId === metaState.sessionId;
   if (s.sessionId !== metaState.sessionId || s.viewId !== metaState.viewId) {
     // Never silently carry text or a selected command into another context.
     hideCmdList();
     if (!(sameSession && reason === "reload")) {
-      if (metaState.sessionId && inputEl.value) {
+      if (metaState.sessionId && inputEl.value && !sessionAction?.slash) {
         savedDrafts.set(metaState.sessionId, { text: inputEl.value, version: editVersion });
       }
       replaceInput("");
@@ -637,6 +985,7 @@ function renderSnapshot(s, reason) {
   setBusy(!!meta.busy);
   renderEntries(entries || [], livePage);
   showPreviews(toolPreviews || []);
+  finishSwitch();
   pinBottom();
 }
 
@@ -650,7 +999,7 @@ function renderEntries(entries, page) {
       page.root.appendChild(div);
     } else if (entry.kind === "message" && entry.message) {
       const m = entry.message;
-      if (m.role === "user") addUserMessage(m, entry.source, page.root);
+      if (m.role === "user") addUserMessage(m, entry.source, page.root, entry.id);
       // `streaming` entries are the in-flight assistant message (not yet
       // committed to the session): render as a live block so deltas that
       // follow on the stream append to it and message_end finalizes it.
@@ -756,7 +1105,7 @@ function onMsg(d) {
     case "message_start": {
       const m = d.message || {};
       if (m.role === "user") {
-        addUserMessage(m, d.source);
+        addUserMessage(m, d.source, transcript, d.forkId);
       } else if (m.role === "assistant") {
         finalizeStream();
         addAssistantMessage(m, true);
@@ -813,7 +1162,7 @@ function onMsg(d) {
       if (d.source === "interactive" && d.preview) toast(`terminal: ${d.preview}`, 2500);
       break;
     case "command":
-      addCmdLine(d.text);
+      addCmdLine(d.text, d.result);
       break;
     case "web_status":
       addWebStatus(d);
@@ -896,8 +1245,7 @@ function showTokenOverlay(msg) {
 // ---------------------------------------------------------------- composer
 
 // ------------------------------------------- slash-command autocomplete
-// (the list comes from the snapshot's `commands`, i.e. pi.getCommands():
-//  extension commands, prompt templates, skills — what /api/message can dispatch)
+// The snapshot combines web session actions and pi.getCommands().
 
 let cmdItems = [], cmdSel = 0;
 
@@ -975,9 +1323,9 @@ $("btn-restore").addEventListener("click", () => {
   inputEl.focus();
 });
 
-function postToView(path, body) {
+function postToView(path, body, signal) {
   return api(path, {
-    method: "POST",
+    method: "POST", signal,
     headers: { "x-pi-remote-view": metaState.viewId },
     body: JSON.stringify(body),
   });
@@ -985,7 +1333,13 @@ function postToView(path, body) {
 
 async function sendInput(mode) {
   const text = inputEl.value;
-  if (!text.trim() || sending || !connected || stopped || stopping) return;
+  if (!text.trim() || sending || !connected || stopped || stopping || sessionAction) return;
+  if (!sessionControls && /^\/(?:name|new|fork)(?:\s|$)/.test(text)) return toast("Restart /web to enable session controls.");
+  const action = text.trimEnd();
+  if (action === "/new" || action === "/fork") {
+    if (busy) return toast("Wait for pi to finish before switching sessions.");
+    return openSessionDialog(action.slice(1), null, true);
+  }
   const version = editVersion;
   const { sessionId } = metaState;
   sending = true;
@@ -995,7 +1349,7 @@ async function sendInput(mode) {
     if (r.status === 401) { showTokenOverlay("Unauthorized — enter the current token."); return; }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      if (r.status === 409) toast("Agent is busy — use Steer or Follow-up instead.");
+      if (r.status === 409 && data.error === "busy") toast("Agent is busy — use Steer or Follow-up instead.");
       else if (r.status === 412) toast("Session or branch changed. Message not sent.");
       else toast(`Send failed: ${data.error || r.status}`);
       return;
@@ -1004,7 +1358,7 @@ async function sendInput(mode) {
     // exact edit we submitted, even if the user switched sessions meanwhile.
     if (savedDrafts.get(sessionId)?.version === version) savedDrafts.delete(sessionId);
     if (version === editVersion && inputEl.value === text) replaceInput("");
-    if (mode !== "send" && sessionId === metaState.sessionId) toast(`queued (${mode})`);
+    if (mode !== "send" && !data.command && sessionId === metaState.sessionId) toast(`queued (${mode})`);
   } catch (err) {
     toast(`Send failed: ${err.message}`);
   } finally {
@@ -1056,7 +1410,8 @@ inputEl.addEventListener("keydown", (e) => {
     moveCmdSel(e.key === "ArrowDown" ? 1 : -1);
     return;
   }
-  if (listOpen && !e.shiftKey && (e.key === "Tab" || e.key === "Enter")) {
+  const exactBuiltin = cmdItems[cmdSel]?.source === "builtin" && inputEl.value === "/" + cmdItems[cmdSel].name;
+  if (listOpen && !e.shiftKey && (e.key === "Tab" || (e.key === "Enter" && !exactBuiltin))) {
     e.preventDefault();
     if (cmdItems.length) completeCmd(cmdItems[cmdSel].name);
     return;

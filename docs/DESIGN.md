@@ -32,6 +32,9 @@ tmux → pi TUI process
                    ├─ GET  /api/history   older entries          (auth + view)
                    ├─ GET  /api/stream    SSE: hello + events    (auth)
                    ├─ HEAD /api/stream    check availability     (auth)
+                   ├─ GET  /api/models    picker options         (auth + view)
+                   ├─ POST /api/model     session model/level    (auth + view)
+                   ├─ POST /api/session   new or fork            (auth + view)
                    ├─ POST /api/message   {text, mode}           (auth)
                    ├─ POST /api/abort                                 (auth)
                    └─ POST /api/stop                                  (auth)
@@ -62,7 +65,7 @@ tmux → pi TUI process
 - `session_start`: rebind an active listener and push `session_changed` with a fresh snapshot. Only `reason: "startup"` honors `--web` to start a new listener, so an explicit stop persists across session replacement.
 - `session_shutdown`: stop on `quit`; otherwise detach and hand off the listener. `/tree` emits `session_tree` without replacement, so refresh the branch separately.
 - `attach()` subscribes typed session, agent and tool handlers only while serving. `detach()` removes them on stop or replacement. Only a bounded text preview is extracted from top-level tool updates, never the raw partial result.
-- `/web` commands run serially. Start and restart errors are reported via the TUI, not as unhandled promise rejections.
+- `/web` start/stop commands run serially. Start and restart errors are reported via the TUI, not as unhandled promise rejections. A browser-initiated session replacement must run outside that queue (§6).
 - `note()` wraps every `ctx.ui.*` call — `ctx.ui` may be absent in print/json modes.
 
 ### 3.2 `extensions/server.ts` (`RemoteServer`)
@@ -70,6 +73,7 @@ tmux → pi TUI process
 - `start()`: one `node:http` server per bound address, **all on the same port** (a server can only bind one address); fallback `port..port+10` rolls back the whole set and retries the next port; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
 - Bind resolution: literal v4/v6 → that address; `0.0.0.0`/`::` → that wildcard; `tailscale` → detected v4 + v6 (v4 first); default → `127.0.0.1` + `::1` (loopback both stacks, **even when Tailscale is present**).
 - `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`). The in-flight assistant message (if any, from `bridge.inflight`) is appended as a `streaming` entry — it is not in `getBranch()` yet (pi commits at `message_end`), and without it a client connecting mid-stream would miss the current message entirely (its `message_start` was already broadcast; deltas alone are orphaned).
+- `handleModel()`: resolve the requested provider and model ID against the current session's choices, validate the requested level with pi's host-provided `getSupportedThinkingLevels`, then use `pi.setModel` and/or `pi.setThinkingLevel`. Neither setter writes global settings.
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
 - `detectTailscaleIps()`: reads the Linux `tailscale0` interface from `os.networkInterfaces()` (pure Node, no shell-outs) — its v4 plus global (non-link-local) v6. The interface name is the whole signal; the pure `findTailscaleIps(map)` is unit-tested over fixtures.
@@ -82,6 +86,8 @@ Single file, no CDN, no framework.
 - Token: URL `?t=` → `sessionStorage`; overlay form when missing or after 401 (token changes on restart).
 - `EventSource`: wait for a rendered `hello` before enabling controls. On disconnect disable them immediately, hide the stale client count and show connection status. See §6.1 for retries.
 - Header: shorten model IDs longer than 40 code points, preferring the last path component; keep full metadata in the tooltip. The client count expands to a list of labels and warns at capacity. The optional `name` URL parameter survives removal of `t` and is sent on each stream request.
+- Session controls: the name opens a rename dialog. New and Fork require explicit confirmation while idle. `/fork` lists loaded user messages newest first, while a row’s Fork button selects it directly. The requesting tab restores only the selected text, never images, after the POST’s target `viewId` matches the replacement snapshot, in either arrival order. Other tabs follow the session without receiving this draft.
+- Model button: while idle, open a native dialog with the current selection, optional local filter for long lists, and supported thinking levels. Apply explicitly. Discard the list on close, disconnect, or replacement snapshot. A new run or external model/level change dismisses unsaved edits. Existing `model` and `thinking` SSE events update every tab; an HTTP reply never overwrites newer metadata.
 - Transcript: user bubbles (source badge: terminal/web), assistant blocks (collapsible live **thinking** + markdown text), tool `<details>` (args, live text preview, final result, error styling), compaction dividers. **Load older messages** inserts a fragment with its own tool lookup, keeping existing DOM, open tools, drafts and live streams intact. Adjust scroll position by the height change. Cancel outstanding page requests on disconnect or replacement snapshot.
 - Streaming: `text_delta`/`thinking_delta` appended to buffers, flushed via `requestAnimationFrame`; render the authoritative final message on `message_end`. Error and abort details use plain text in both live and historical messages. Check scroll position before appending or flushing, so large updates follow the bottom only when already near it.
 - Composer: Enter = send (idle) or **steer** (busy), Follow-up button (busy), Stop (abort), Stop-server button. All send paths share one pending request guard. A successful response clears only its submitted edit revision. Switching views sets aside the last unsent draft per session in tab memory; restoration is explicit. A live `/reload` of the same session keeps the editor intact.
@@ -109,7 +115,7 @@ Single file, no CDN, no framework.
 
 ```jsonc
 {
-  "viewId": "…",                         // opaque target for messages and aborts
+  "viewId": "…",                         // opaque target for history and session-bound actions
   "clients": [null, "iPad"],             // one label per open stream; null if unnamed
   "clientLimit": 5,
   "older": "…" | null,                   // opaque cursor; null at the root
@@ -120,7 +126,7 @@ Single file, no CDN, no framework.
   "thinkingLevel": "off|minimal|low|medium|high|xhigh|max" | null,
   "busy": false,                           // !ctx.isIdle()
   "usage": { "tokens": 0, "contextWindow": 0, "percent": 0 } | null,
-  "commands": [ { "name": "…", "description": "…" | null, "source": "extension|prompt|skill" } ],
+  "commands": [ { "name": "…", "description": "…" | null, "source": "extension|prompt|skill|builtin" } ],
   "entries": [
     { "kind": "message",    "id": "…", "timestamp": "…", "message": AgentMessage },
     { "kind": "compaction", "id": "…", "timestamp": "…", "summary": "…", "tokensBefore": 0 },
@@ -143,7 +149,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `type` | Fields | Source event |
 |---|---|---|
 | `clients` | `clients`, `clientLimit` (as in snapshot) | stream opened, closed or dropped |
-| `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only) | `message_start` or first observed assistant partial if start missed |
+| `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only), `forkId?` (live user row) | `message_start` or first observed assistant partial if start missed |
 | `message_delta` | `event: { type: "text_delta"\|"thinking_delta", delta }` | `message_update` (delta-bearing only) |
 | `message_end` | `message` (sanitized) | `message_end` |
 | `tool_start` | `toolCallId`, `toolName`, `args` | `tool_execution_start` |
@@ -156,7 +162,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `session_name` | `name` | `session_info_changed` |
 | `compact` | `reason` | `session_compact` |
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
-| `command` | `text` (the /cmd line as sent), `source` ("web") | extension (a `POST /api/message` that dispatches a registered extension command) |
+| `command` | `text` (the /cmd line, or `/name`), `source` ("web"), `result?` (plain-text session name or usage) | `POST /api/message` dispatching an extension command or `/name` |
 | `web_status` | `text` (running state, binds and port), `urls: [{base, label?}]` (no tokens) | `showStatus` from terminal or web |
 | `session_changed` | `reason` (`new`/`resume`/`fork`/`reload`/`tree`), `snapshot` | extension (on rebind or branch navigation) |
 
@@ -179,17 +185,24 @@ Client rule: on `hello` or `session_changed` → full re-render; `streaming` sna
 | `GET /api/history?cursor=…` | yes + view | 200 `{viewId, entries, older}` | 400 (unknown cursor), 401, 412 (missing/stale view), 503 |
 | `GET /api/stream` (`name` optional) | yes | 200 SSE | 401, 429 (full), 503 (handoff) |
 | `HEAD /api/stream` | yes | 200, no body or registration | 401, 429 (full), 503 (handoff) |
-| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy — except extension commands, which run immediately), 412 (stale view), 503 (send failed, e.g. stale session during replacement) |
+| `GET /api/models` | yes + view | 200 `{current, models}` (see below) | 401, 412 (missing/stale view), 503 |
+| `POST /api/model` `{current, provider, id, thinkingLevel?}` | yes + view | 200 `{current}` (effective selection) | 400 (bad selection/level), 401, 409 (busy or switch in progress), 412 (stale view/selection), 503 (handoff or pi rejected the change) |
+| `POST /api/session` `{action: "new"\|"fork", confirmed: true, entryId?}` | yes + view | 200 `{ok, viewId}` (replacement view) | 400 (invalid request/target), 401, 409 (busy, concurrent or cancelled), 412 (missing/stale view), 503 (handoff/failure) |
+| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode, command?, sessionName?}` | 400 (bad body/text), 401, 409 (`send` while busy or non-command during a model change — extension commands still run immediately), 412 (stale view), 503 (send failed, e.g. stale session during replacement) |
 | `POST /api/abort` | yes | 200 | 409 (idle), 412 (stale view), 500 |
 | `POST /api/stop` | yes | 200 (server stops ~50 ms later) | 401 |
 
 For `/api/history`, send the previous `older` value as `cursor` and the **required** `X-Pi-Remote-View` header. The server accepts only cursors it issued while walking this view. Each points to the next older entry, so new appends cannot shift the page boundary. The cursor set is discarded on detach or `/tree`. Never look up arbitrary client-supplied entry IDs: they could belong to abandoned branches.
 
-The browser sends `X-Pi-Remote-View: <viewId>` from its rendered snapshot on `/api/message` and `/api/abort`. The ID is stable across ordinary messages and reconnects, but changes on rebind or `/tree` (even if the session ID stays the same). Mismatches return 412 without acting. This precondition is **not** authentication; direct API calls without the header still target the current view and require a token.
+Both model routes require `X-Pi-Remote-View: <viewId>`. `GET /api/models` returns `current: {provider, id, thinkingLevel} | null` and `models: [{provider, id, levels: string[], preferred?: string}]`. `preferred` is the optional scoped thinking level. Provider and ID are separate strings because either can contain `/`. The client echoes `current` unchanged in `POST /api/model` as a precondition alongside the desired provider, ID and optional level. On a switch, an omitted level uses the scoped preference if present, otherwise pi's normal per-model/default behavior. A level-only edit skips `pi.setModel` so the model's defaults aren't reapplied.
 
-Non-matching: 404; wrong method: 405. During handoff, authenticated session routes return 503, but `/api/stop` remains available. A message request crossing a session change or branch switch while reading its body is rejected (503 for replacement, 412 for branch change).
+`POST /api/session` requires `X-Pi-Remote-View` and `confirmed: true`. A fork also requires the user row's `entryId` (historical `entry.id` or live `message_start.forkId`). Only on a fork request, walk parent pointers from the current leaf to verify the target belongs to this branch and is a user message. Pi appends the live message object **after** `message_end`, so a weak map associates it with a temporary ID without retaining content or matching repeated text. The map is reset on detach and branch switch. Competing messages, model changes and switches return 409 during a switch, or 503 while detached.
 
-Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text, { expandPromptTemplates: true, … })`, so the web composer behaves like the TUI input — a registered **extension command** (`/web …`) is executed immediately, even while the agent is streaming (that is why the 409 busy check is skipped for it); **skill** (`/skill:name`) and **prompt template** (`/name`) references expand into a user message; unknown `/text` is sent as a literal message. pi's built-in TUI commands (`/new`, `/model`, …) are not dispatchable through this path — they are TUI-only. The dispatchable set is exposed in the snapshot's `commands` (from `pi.getCommands()`). Because an executed command commits no transcript entry, the server emits the `command` wire event so clients can show what was dispatched.
+The browser sends `X-Pi-Remote-View: <viewId>` from its rendered snapshot on `/api/message` and `/api/abort`. The ID is stable across ordinary messages and reconnects, but changes on rebind or `/tree` (even if the session ID stays the same). Mismatches return 412 without acting. This precondition is **not** authentication. Direct message and abort requests without the header still target the current view and require a token.
+
+Non-matching: 404; wrong method: 405. During handoff, authenticated session routes return 503, but `/api/stop` remains available. A message, model or session request crossing a session change or branch switch while reading its body is rejected (503 for replacement, 412 for branch change).
+
+The snapshot adds three `builtin` commands to `pi.getCommands()`. `/name` reads the session name; `/name <name>` and the rename dialog use `pi.setSessionName` (trimmed, newlines flattened, at most 200 UTF-16 units, no control or bidi-control characters). Pi emits `session_info_changed` for all tabs. The `command` result also works for a query or unchanged name. `/new` and `/fork` open browser confirmations; a raw message POST cannot trigger these switches. Ordinary `text` still goes through `pi.sendUserMessage(text, { expandPromptTemplates: true, … })`: registered extension commands execute immediately, skills and templates expand into messages, and unknown `/text` stays literal. `command: true` in the HTTP reply suppresses misleading queue notifications for immediate commands.
 
 ## 6. Design decisions & rationale
 
@@ -204,7 +217,10 @@ Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text
 8. **Fixed default port 4173 + +10 fallback.** Predictable URL for muscle memory and SSH-tunnel docs; fallback avoids hard failure when a neighbor process holds the port.
 9. **Static page is unauthenticated; data routes are not.** The HTML contains no session data; this keeps the token out of page markup while still requiring it for anything meaningful. CORS headers are deliberately absent on every route: the UI is same-origin, so a cross-origin page can't read the stream or send messages. (With a known token a direct request works the same way anyway — this shrinks surface, it is not the security gate.) The page is served with `Referrer-Policy: no-referrer` because the URL carries the token (`?t=`), and the web UI strips `?t=` from the URL bar via `history.replaceState` after moving it to `sessionStorage`.
 10. **Client-side markdown is DOM-built.** Tool output is untrusted (can contain attacker text); building nodes with `textContent`/`createElement` avoids XSS without a sanitizer dependency.
-11. **Slash-command parity with the TUI, not a second command channel.** The composer dispatches `/cmd` through the same `sendUserMessage({ expandPromptTemplates: true })` path as terminal input rather than a dedicated command route: one code path, pi's own semantics (immediate execution even mid-stream, template/skill expansion, unknown names as literal text), and the web can never do what the TUI cannot. The `command` echo event exists only because an executed command otherwise produces no transcript entry. The extension emits `web_status` directly from the status handler rather than forwarding arbitrary TUI output that may contain secrets.
+11. **Explicit command results.** The `command` echo and `/name` result are live UI feedback, not transcript history. The extension emits `web_status` directly from the status handler rather than forwarding arbitrary TUI output that may contain secrets.
+12. **On-demand session controls.** Model discovery uses `ctx.scopedModels` when nonempty, otherwise `ctx.modelRegistry.getAvailable()` (the in-memory list, no provider refresh). Never send whole model objects, headers, or raw provider errors. Only enumerate choices when the picker opens and revalidate on Apply, not in snapshots or on idle timers. Reject edits against a stale selection or busy agent. While `pi.setModel()` awaits provider authentication, reject competing web edits and non-command submissions. The two pi setters are not atomic: after the await, check the bridge, view, active model and idle state again before setting a level. Never try to roll back a switch on a different view.
+
+13. **Fresh command context for switches.** `ctx.newSession()` and `ctx.fork(entryId)` exist only in command handlers, not on `session_start` contexts. After HTTP validation, verify `/web` is registered and invoke it programmatically with a one-shot callback holding the validated entry ID, not client-supplied command text. Pi 1.10 dispatches synchronously before its first await. Unclaimed callbacks expire immediately. The callback runs outside the start/stop queue: a replacement awaits `session_shutdown`, which itself waits for that queue. On success, only inspect the rebound server, never the old pi context. Acknowledge only the first replacement view: a second switch or `/tree` before the reply must not transfer the draft to a different branch. A cancelled switch leaves the old view intact.
 
 ## 7. Known limitations
 
@@ -214,7 +230,7 @@ Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text
 - One session only (explicit scope decision); no session picker.
 - Browser rendering verified via Playwright headless Chromium (desktop 1280×800, mobile 390×844, token overlay, thinking toggle, composer input); no real-device (touch/phone-on-tailnet) check yet.
 - No HTTPS. Tailscale encrypts traffic between peers; plain HTTP outside that tunnel has no transport encryption.
-- Web composer dispatches `/` commands (extension commands, prompt templates, skills) with TUI semantics and shows a `command` echo for executed extension commands. pi's **built-in TUI commands** (`/new`, `/model`, `/compact`, …) are terminal-only — they are not part of `pi.getCommands()` and cannot be dispatched through `sendUserMessage`.
+- Other than `/name`, `/new` and `/fork`, built-in pi commands are terminal-only. Use the header picker for model and thinking controls.
 
 ## 8. Performance budget
 

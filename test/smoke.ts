@@ -258,6 +258,164 @@ async function checkHistoryAndPreviews() {
   }
 }
 
+async function checkSessionActions() {
+  const { bridge, calls, setIdle } = makeBridge();
+  const { pi, ctx } = bridge;
+  let name: string | undefined;
+  pi.getSessionName = () => name;
+  pi.setSessionName = (text: string) => { name = text; };
+  const entry = ctx.sessionManager.getEntry;
+  ctx.sessionManager.getEntry = (id: string) => id === "orphan" ? { ...entry("e1"), id } : entry(id);
+  const server = new RemoteServer(bridge, { port: BASE_PORT + 620, bind: "127.0.0.1" });
+  const { port, token } = await server.start();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const view = (await req(base, "/api/state", { token })).body.viewId;
+    const post = (body: any, path = "/api/session") => req(base, path, { method: "POST", token, view, body });
+    const message = (text: string) => post({ text }, "/api/message");
+    const fresh = { action: "new", confirmed: true };
+    const fork = { action: "fork", entryId: "e1", confirmed: true };
+    assert.equal((await req(base, "/api/session", { method: "POST", view, body: fresh })).status, 401);
+    assert.equal((await req(base, "/api/session", { method: "POST", token, body: fresh })).status, 412);
+    assert.equal((await post({ action: "new" })).status, 400);
+    assert.equal((await post({ ...fresh, action: "resume" })).status, 400);
+    for (const entryId of [null, "", "not-found", "e2", "e3", "orphan"]) {
+      assert.equal((await post({ ...fork, entryId })).status, 400, "only user messages on this branch can be forked");
+    }
+    setIdle(false);
+    assert.equal((await post(fresh)).status, 409);
+    assert.equal((await post(fork)).status, 409);
+    assert.equal((await message("/name")).body.sessionName, null);
+    assert.equal((await message("/name   a new\nname ")).body.sessionName, "a new name");
+    assert.equal((await message("/name  ")).body.sessionName, "a new name");
+    assert.equal((await message("/name\n")).body.sessionName, "a new name");
+    assert.equal((await message("/name bad\x1b[33m")).status, 400);
+    assert.equal((await message("/name " + "a".repeat(201))).status, 400);
+    assert.equal(name, "a new name");
+    setIdle(true);
+    for (const text of ["/new", "/new\t", "/fork", "/fork e1", "/fork\ne1"]) assert.equal((await message(text)).status, 400);
+    assert.deepEqual(calls.send, [], "no built-in session action goes to a model");
+    bridge.switchSession = async () => ({ cancelled: true });
+    assert.equal((await post(fresh)).status, 409);
+    bridge.switchSession = async () => { throw new Error("private"); };
+    const failed = await post(fork);
+    assert.equal(failed.status, 503);
+    assert.ok(!failed.body.error.includes("private"));
+    let finish!: () => void;
+    bridge.switchSession = (id: string) => new Promise((resolve) => {
+      assert.equal(id, "e1");
+      finish = () => { server.rebind(makeBridge().bridge); resolve({ cancelled: false }); };
+    });
+    const switching = post(fork);
+    assert.ok(await waitFor(() => !!finish, 1000));
+    assert.equal((await post(fresh)).status, 409, "do not switch twice");
+    assert.equal((await message("not sent")).status, 409);
+    finish();
+    const done = await switching;
+    assert.equal(done.status, 200);
+    assert.notEqual(done.body.viewId, view);
+    assert.equal((await post(fresh)).status, 412);
+    assert.equal((await message("/name stale")).status, 412);
+    assert.deepEqual(calls.send, []);
+    bridge.switchSession = async () => {
+      server.rebind(makeBridge().bridge);
+      server.refresh("tree");
+      return { cancelled: false };
+    };
+    server.rebind(bridge);
+    const latest = (await req(base, "/api/state", { token })).body.viewId;
+    const moved = await req(base, "/api/session", { method: "POST", token, view: latest, body: fork });
+    assert.equal(moved.status, 503, "never acknowledge a fork draft against a subsequent branch");
+  } finally {
+    await server.stop();
+  }
+}
+
+async function checkModels() {
+  const { bridge, calls, setIdle } = makeBridge();
+  const { ctx, pi } = bridge;
+  const first = ctx.model;
+  const second = { provider: "https://provider.test/path", id: "team/model", reasoning: true,
+    headers: { Authorization: "private" }, baseUrl: "private" };
+  const other = { provider: "other", id: "team/model", reasoning: true };
+  const target = { provider: second.provider, id: second.id };
+  let reads = 0;
+  ctx.scopedModels = [{ model: first }, { model: second, thinkingLevel: "high" }];
+  ctx.modelRegistry = { getAvailable: () => { reads++; return [first, second, other]; } };
+  bridge.getSupportedThinkingLevels = (model: any) => model.reasoning ? ["low", "high"] : ["off"];
+  const levels: string[] = [];
+  pi.setThinkingLevel = (level: string) => { levels.push(level); ctx.thinkingLevel = level; };
+  pi.setModel = async () => { throw new Error("private"); };
+  const server = new RemoteServer(bridge, { port: BASE_PORT + 610, bind: "127.0.0.1" });
+  const { port, token } = await server.start();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const view = (await req(base, "/api/state", { token })).body.viewId;
+    const list = () => req(base, "/api/models", { view, token });
+    const post = (body: any) => req(base, "/api/model", { method: "POST", view, token, body });
+    for (const [path, method] of [["/api/models", "GET"], ["/api/model", "POST"]]) {
+      assert.equal((await req(base, path, { method, view })).status, 401);
+      assert.equal((await req(base, path, { method, token })).status, 412);
+      assert.equal((await req(base, path, { method, token, view: "old" })).status, 412);
+    }
+    const catalog = await list();
+    assert.equal(catalog.status, 200);
+    assert.equal(catalog.headers.get("cache-control"), "no-store");
+    const current = { ...first, thinkingLevel: "off" };
+    assert.deepEqual(catalog.body, { current, models: [
+      { ...first, levels: ["off"] }, { ...target, levels: ["low", "high"], preferred: "high" },
+    ] }, "only scoped identifiers and thinking choices, never model credentials");
+    const change = { current, ...target };
+    assert.equal((await post({})).status, 400);
+    assert.equal((await post({ current, ...other })).status, 400, "scope cannot be bypassed");
+    assert.equal((await post({ ...change, thinkingLevel: "max" })).status, 400);
+    assert.equal((await post({ ...change, thinkingLevel: null })).status, 400);
+    assert.equal((await post({ ...change, current: null })).status, 412);
+    setIdle(false);
+    assert.equal((await post(change)).status, 409);
+    setIdle(true);
+    const failed = await post({ ...change, thinkingLevel: "low" });
+    assert.equal(failed.status, 503);
+    assert.ok(!JSON.stringify(failed.body).includes("private"));
+    pi.setModel = async () => false;
+    assert.equal((await post(change)).status, 503);
+    assert.deepEqual(levels, [], "failed switch does not touch the old model's thinking level");
+    let switches = 0;
+    pi.setModel = async (model: any) => { switches++; ctx.model = model; return true; };
+    const result = await post({ ...change, headers: { Authorization: "forged" } });
+    assert.equal(result.status, 200);
+    assert.equal(ctx.model, second, "pi receives the actual model, not client-supplied configuration");
+    assert.deepEqual(result.body.current, { ...target, thinkingLevel: "high" }, "scoped level on switch");
+    assert.equal((await post(change)).status, 412, "another tab switched models");
+    const edit = { current: result.body.current, ...target, thinkingLevel: "low" };
+    assert.equal((await post(edit)).status, 200);
+    assert.equal((await post(edit)).status, 412, "another tab changed levels");
+    assert.deepEqual(levels, ["high", "low"]);
+    assert.equal(switches, 1, "thinking-only edits do not reset the model");
+    ctx.scopedModels = [];
+    server.snapshot();
+    assert.equal(reads, 0, "no catalogue scan for snapshots or scoped requests");
+    const all = (await list()).body;
+    assert.equal(all.models.length, 3);
+    assert.equal(reads, 1);
+    // While pi resolves provider auth, prevent a competing submit. A handoff
+    // must invalidate the second half of this request before it touches ctx.
+    let finish!: (ok: boolean) => void;
+    pi.setModel = (model: any) => new Promise<boolean>((resolve) => { ctx.model = model; finish = resolve; });
+    const pending = post({ current: all.current, ...other, thinkingLevel: "high" });
+    assert.ok(await waitFor(() => !!finish, 1000));
+    assert.equal((await post(change)).status, 409);
+    assert.equal((await req(base, "/api/message", { token, view, method: "POST", body: { text: "wait" } })).status, 409);
+    assert.deepEqual(calls.send, []);
+    server.rebind(makeBridge().bridge);
+    finish(true);
+    assert.equal((await pending).status, 412);
+    assert.deepEqual(levels, ["high", "low"]);
+  } finally {
+    await server.stop();
+  }
+}
+
 // -------------------------------------------------------------------- main
 
 const watchdog = setTimeout(() => {
@@ -358,6 +516,8 @@ async function main() {
   assert.deepEqual(bad.value, {});
 
   await checkHistoryAndPreviews();
+  await checkModels();
+  await checkSessionActions();
 
   // --- server lifecycle
   const { bridge, calls, setIdle } = makeBridge();
@@ -396,7 +556,8 @@ async function main() {
     "images stripped from custom entries",
   );
   assert.equal(state.headers.get("access-control-allow-origin"), null, "no CORS headers on data routes");
-  assert.deepEqual(state.body.commands, [
+  assert.deepEqual(state.body.commands.filter((c: any) => c.source === "builtin").map((c: any) => c.name), ["name", "new", "fork"]);
+  assert.deepEqual(state.body.commands.filter((c: any) => c.source !== "builtin"), [
     { name: "web", description: "pi-remote: /web [start|stop|…]", source: "extension" },
     { name: "review", description: "prompt template", source: "prompt" },
     { name: "skill:fmt", description: "skill", source: "skill" },

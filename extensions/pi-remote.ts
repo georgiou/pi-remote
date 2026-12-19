@@ -5,10 +5,12 @@
  * Trusted project config: <cwd>/.pi/pi-remote.json (port only).
  */
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+// Pi supplies this helper to extensions, including copy-installs without node_modules.
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile,
-  sanitizeMessage, urlHost, type ServerInfo, type ServerOptions,
+  sanitizeMessage, urlHost, type Bridge, type ServerInfo, type ServerOptions,
 } from "./server.ts";
 
 function configPaths(ctx: ExtensionContext) {
@@ -92,11 +94,41 @@ export default function (pi: ExtensionAPI) {
     return { port, bind: typeof bind === "string" && bind ? bind : undefined };
   }
 
+  // Only a command gets ctx.newSession/fork. Request a fresh command context
+  // even after --web or a handoff. No action or entry ID is parsed from text.
+  let sessionCommand: ((ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+  function switchSession(entryId?: string) {
+    if (!pi.getCommands().some((c) => c.source === "extension" && c.name === "web")) {
+      throw new Error("/web command unavailable");
+    }
+    return new Promise<{ cancelled: boolean }>((resolve, reject) => {
+      sessionCommand = async (ctx) => {
+        sessionCommand = undefined;
+        try {
+          resolve(await (entryId ? ctx.fork(entryId) : ctx.newSession()));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      try {
+        // Pi 1.10 dispatches registered commands before the first await. Fail
+        // closed if deferred: never act later against a different branch.
+        pi.sendUserMessage("/web --session", { expandPromptTemplates: true });
+      } finally {
+        if (sessionCommand) {
+          sessionCommand = undefined;
+          reject(new Error("session command not dispatched"));
+        }
+      }
+    });
+  }
+  const bridge = (ctx: ExtensionContext): Bridge => ({ pi, ctx, getSupportedThinkingLevels, switchSession });
+
   async function start(ctx: ExtensionContext, bind?: string): Promise<void> {
     const cfg = loadConfig(configPaths(ctx));
     const flags = overrides();
     // Validate options before stopping a working listener.
-    const next = new RemoteServer({ pi, ctx }, {
+    const next = new RemoteServer(bridge(ctx), {
       port: flags.port ?? cfg.port,
       bind: bind ?? flags.bind ?? cfg.bind,
       token: cfg.token,
@@ -104,7 +136,7 @@ export default function (pi: ExtensionAPI) {
     await server?.stop();
     const info = await next.start();
     server = next;
-    attach(pi, ctx, next);
+    attach(bridge(ctx), next);
     announce(ctx, info);
   }
 
@@ -181,12 +213,20 @@ export default function (pi: ExtensionAPI) {
     });
     return pending;
   }
-  pi.registerCommand("web", { description: `pi-remote: ${usage}`, handler: run });
+  pi.registerCommand("web", {
+    description: `pi-remote: ${usage}`,
+    handler(args, ctx) {
+      // A switch itself awaits session_shutdown, which waits for `pending`.
+      // Never enqueue it behind the start/stop commands or it deadlocks.
+      if (args === "--session" && sessionCommand) return sessionCommand(ctx);
+      return run(args, ctx);
+    },
+  });
 
   pi.on("session_start", (event, ctx) => {
     server = takeServer(event.reason);
     if (server) {
-      attach(pi, ctx, server);
+      attach(bridge(ctx), server);
       server.refresh(event.reason);
       announce(ctx, server.info);
     } else if (event.reason === "startup" && pi.getFlag("web") === true) {
@@ -205,7 +245,8 @@ export default function (pi: ExtensionAPI) {
 }
 
 /** Only subscribe while serving. Pi 1.10 returns a disposer from each pi.on(). */
-function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): void {
+function attach(bridge: Bridge, server: RemoteServer): void {
+  const { pi } = bridge;
   let source: string | undefined;
   // The session only commits at message_end. Include the current partial in
   // snapshots, but forward just deltas so streaming stays linear on the wire.
@@ -238,7 +279,8 @@ function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): 
       if (message.role === "assistant") inflight = message;
       const origin = message.role === "user" ? source : undefined;
       if (message.role === "user") source = undefined;
-      send({ type: "message_start", message: sanitizeMessage(message), source: origin });
+      const forkId = message.role === "user" ? server.liveUserId?.(message) : undefined;
+      send({ type: "message_start", message: sanitizeMessage(message), source: origin, forkId });
     }),
     pi.on("message_update", ({ message, assistantMessageEvent: ev }) => {
       if (message.role !== "assistant") return;
@@ -274,5 +316,5 @@ function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): 
     pi.on("session_info_changed", (e) => send({ type: "session_name", name: e.name ?? null })),
     pi.on("session_compact", (e) => send({ type: "compact", reason: e.reason })),
   ];
-  server.rebind({ pi, ctx, inflight: () => inflight, dispose: () => unsubscribe.forEach((off) => off()) });
+  server.rebind({ ...bridge, inflight: () => inflight, dispose: () => unsubscribe.forEach((off) => off()) });
 }

@@ -10,6 +10,9 @@
  *   GET  /api/history   Previous page of the current view (auth + view header)
  *   GET  /api/stream    SSE event stream (auth). First frame: `hello` with snapshot.
  *   HEAD /api/stream    Check auth and stream availability without a snapshot.
+ *   GET  /api/models    selectable models and thinking levels (auth + view header)
+ *   POST /api/model     change this session's model and/or level (auth + view header)
+ *   POST /api/session   confirmed new session or fork (auth + view header)
  *   POST /api/message   send user input: { text, mode: "send"|"steer"|"followUp" } (auth);
  *                      /<cmd> text dispatches pi commands (extension commands,
  *                      prompt templates, skills) — see handleMessage()
@@ -26,12 +29,14 @@ import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
 
 /** Live handle to the current session. Re-bound on session replacement. */
 export interface Bridge {
   pi: ExtensionAPI;
   ctx: ExtensionContext;
+  getSupportedThinkingLevels: typeof import("@earendil-works/pi-ai/models").getSupportedThinkingLevels;
+  switchSession: (entryId?: string) => Promise<{ cancelled: boolean }>;
   /**
    * The assistant message currently streaming, if any. pi commits a message
    * to the session only at `message_end`, so it is NOT in
@@ -203,6 +208,23 @@ function commandFor(pi: ExtensionAPI, text: string) {
   return pi.getCommands().find((c) => c.name === name);
 }
 
+/** Use pi's in-memory catalogue only on demand, never in a transcript snapshot. */
+function modelChoices(ctx: ExtensionContext): readonly ScopedModel[] {
+  const scoped = ctx.scopedModels;
+  return scoped.length ? scoped : ctx.modelRegistry.getAvailable().map((model) => ({ model }));
+}
+
+function currentModel(ctx: ExtensionContext) {
+  const model = ctx.model;
+  return model ? { provider: model.provider, id: model.id, thinkingLevel: ctx.thinkingLevel ?? null } : null;
+}
+
+const SESSION_COMMANDS = [
+  { name: "name", description: "Show the session name or set it with /name <name>", source: "builtin" },
+  { name: "new", description: "Start a new session…", source: "builtin" },
+  { name: "fork", description: "Fork from a previous user message…", source: "builtin" },
+];
+
 const PORT_FALLBACK = 10;
 const MAX_CLIENTS = 5;
 const MAX_BODY = 1024 * 1024;
@@ -263,6 +285,9 @@ export class RemoteServer {
   private previewTimer?: NodeJS.Timeout;
   // Target for browser actions. A branch switch does not change pi's session ID.
   private viewId = randomUUID();
+  private changingModel = false;
+  private pendingSwitch?: { viewId?: string };
+  private liveUsers = new WeakMap<object, string>();
   private running = false;
   private pingTimer?: ReturnType<typeof setInterval>;
 
@@ -302,6 +327,8 @@ export class RemoteServer {
   detach(): void {
     this.bridge?.dispose?.();
     this.bridge = undefined;
+    this.changingModel = false;
+    this.liveUsers = new WeakMap();
     this.historyCursors.clear();
     this.clearPreviews();
     htmlCache = undefined;
@@ -311,11 +338,15 @@ export class RemoteServer {
     this.detach();
     this.bridge = bridge;
     this.viewId = randomUUID();
+    // Only the first replacement can receive a pending fork's draft. A
+    // subsequent switch or /tree before the HTTP reply invalidates it.
+    if (this.pendingSwitch) this.pendingSwitch.viewId ??= this.viewId;
   }
 
   refresh(reason: string): void {
     if (reason === "tree") {
       this.viewId = randomUUID();
+      this.liveUsers = new WeakMap();
       this.historyCursors.clear();
       this.clearPreviews();
     }
@@ -513,6 +544,26 @@ export class RemoteServer {
     }
   }
 
+  // Pi appends the same user message object after message_end. A weak key
+  // lets a live row target its eventual entry without polling or guessing
+  // based on text/timestamps (which can repeat), or retaining the message.
+  liveUserId(message: object): string | undefined {
+    if (!this.clients.size) return;
+    const id = `live:${randomUUID()}`;
+    this.liveUsers.set(message, id);
+    return id;
+  }
+
+  private forkTarget(sm: ExtensionContext["sessionManager"], id: string): string | undefined {
+    // getEntry(id) alone would also accept messages on abandoned branches.
+    let entry = sm.getLeafEntry();
+    while (entry) {
+      if (entry.type === "message" && entry.message.role === "user" &&
+          (entry.id === id || this.liveUsers.get(entry.message) === id)) return entry.id;
+      entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;
+    }
+  }
+
   /** Walk parent pointers instead of materializing the entire branch. The
    * cursor points to the next older displayable entry, unaffected by appends. */
   private history(sm: ExtensionContext["sessionManager"], limit: number, cursor?: string) {
@@ -575,11 +626,9 @@ export class RemoteServer {
       older,
       toolPreviews: Array.from(this.previews, ([toolCallId, slot]) => ({ toolCallId, text: slot.sent })).filter((p) => p.text),
       // Dispatchable slash commands for the web composer's dropdown.
-      commands: pi.getCommands().map((c) => ({
-        name: c.name,
-        description: c.description ?? null,
-        source: c.source,
-      })),
+      commands: [...SESSION_COMMANDS, ...pi.getCommands()
+        .filter((c) => !SESSION_COMMANDS.some((s) => s.name === c.name))
+        .map((c) => ({ name: c.name, description: c.description ?? null, source: c.source }))],
       entries,
     };
   }
@@ -615,8 +664,8 @@ export class RemoteServer {
     }
     const bridge = this.bridge;
     if (!bridge) return this.json(res, 503, { error: "session changing" });
-    // Direct API clients can omit this header to target the current session.
-    // The browser always sends the view it actually rendered.
+    // Message/abort API clients may omit this header. Browser actions target
+    // the rendered view; models and session switches always require it.
     const view = req.headers["x-pi-remote-view"];
     if (req.method === "POST" && view !== undefined && view !== this.viewId) {
       return this.json(res, 412, { error: "session or branch changed" });
@@ -647,10 +696,34 @@ export class RemoteServer {
         this.addClient(res, clientName(url.searchParams.get("name")));
         return;
       }
+      case "/api/models": {
+        if (req.method !== "GET") return this.notAllowed(res);
+        if (view !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
+        // Never serialize model objects: they can contain credentials and headers.
+        const models = modelChoices(bridge.ctx).map(({ model, thinkingLevel }) => ({
+          provider: model.provider, id: model.id, levels: bridge.getSupportedThinkingLevels(model), preferred: thinkingLevel,
+        }));
+        res.setHeader("cache-control", "no-store");
+        return this.json(res, 200, { current: currentModel(bridge.ctx), models });
+      }
+      case "/api/session":
+      case "/api/model":
       case "/api/message": {
         if (req.method !== "POST") return this.notAllowed(res);
-        await this.handleMessage(req, res, bridge, this.viewId);
-        return;
+        const target = this.viewId;
+        if (url.pathname !== "/api/message" && view !== target) return this.json(res, 412, { error: "session or branch changed" });
+        let body: any;
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return this.json(res, 400, { error: "invalid JSON body" });
+        }
+        if (bridge !== this.bridge) return this.json(res, 503, { error: "session changed" });
+        if (target !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
+        if (this.pendingSwitch) return this.json(res, 409, { error: "session switch in progress" });
+        if (url.pathname === "/api/session") return this.handleSession(res, bridge, body);
+        if (url.pathname === "/api/model") return this.handleModel(res, bridge, target, body);
+        return this.handleMessage(res, bridge, body);
       }
       case "/api/abort": {
         if (req.method !== "POST") return this.notAllowed(res);
@@ -670,29 +743,119 @@ export class RemoteServer {
     }
   }
 
-  private async handleMessage(req: IncomingMessage, res: ServerResponse, bridge: Bridge, viewId: string): Promise<void> {
-    let body: any;
-    try {
-      body = JSON.parse(await readBody(req));
-    } catch {
-      this.json(res, 400, { error: "invalid JSON body" });
-      return;
+  private async handleSession(res: ServerResponse, bridge: Bridge, body: any): Promise<void> {
+    const fork = body?.action === "fork";
+    if ((!fork && body?.action !== "new") || body.confirmed !== true) {
+      return this.json(res, 400, { error: "confirm a new session or fork" });
     }
+    if (this.changingModel || !bridge.ctx.isIdle()) {
+      return this.json(res, 409, { error: "wait for pi to finish before switching sessions" });
+    }
+    let entryId: string | undefined;
+    if (fork) {
+      if (typeof body.entryId === "string" && body.entryId) entryId = this.forkTarget(bridge.ctx.sessionManager, body.entryId);
+      if (!entryId) return this.json(res, 400, { error: "choose a user message on the current branch" });
+    }
+    this.pendingSwitch = {};
+    try {
+      const { cancelled } = await bridge.switchSession(entryId);
+      // The old bridge is stale now. Only the replacement can confirm success.
+      if (cancelled) return this.json(res, 409, { error: "session switch cancelled in pi" });
+      if (!this.bridge || this.viewId !== this.pendingSwitch.viewId) {
+        return this.json(res, 503, { error: "could not confirm the replacement session" });
+      }
+      this.json(res, 200, { ok: true, viewId: this.viewId });
+    } catch {
+      this.json(res, 503, { error: "could not switch sessions; check the pi terminal" });
+    } finally {
+      this.pendingSwitch = undefined;
+    }
+  }
+
+  private async handleModel(res: ServerResponse, bridge: Bridge, viewId: string, body: any): Promise<void> {
+    const { pi, ctx } = bridge;
+    if (typeof body?.provider !== "string" || typeof body.id !== "string") {
+      return this.json(res, 400, { error: "provider and model id are required" });
+    }
+    if (this.changingModel) return this.json(res, 409, { error: "model change in progress" });
+    if (!ctx.isIdle()) return this.json(res, 409, { error: "wait for pi to finish before changing models" });
+    // An old thinking-level edit must not switch back to a model another tab left.
+    const current = currentModel(ctx);
+    const expected = body.current;
+    const matches = current === null ? expected === null :
+      expected?.provider === current.provider && expected.id === current.id && expected.thinkingLevel === current.thinkingLevel;
+    if (!matches) {
+      return this.json(res, 412, { error: "model or thinking level changed; reopen the picker" });
+    }
+    const { provider, id, thinkingLevel } = body;
+    const choice = modelChoices(ctx).find(({ model }) => model.provider === provider && model.id === id);
+    if (!choice) return this.json(res, 400, { error: "model unavailable in this session" });
+    if (thinkingLevel !== undefined && !bridge.getSupportedThinkingLevels(choice.model).includes(thinkingLevel)) {
+      return this.json(res, 400, { error: "unsupported thinking level" });
+    }
+    const switching = current?.provider !== provider || current.id !== id;
+    if (!switching && (thinkingLevel === undefined || current.thinkingLevel === thinkingLevel)) {
+      return this.json(res, 200, { current });
+    }
+    this.changingModel = true;
+    try {
+      if (switching) {
+        if (!await pi.setModel(choice.model)) {
+          return this.json(res, 503, { error: "model authentication unavailable; check /login in pi" });
+        }
+        // Provider auth and extension hooks can yield. Never follow a switch
+        // with a thinking change on a replacement session, branch or model.
+        if (bridge !== this.bridge || viewId !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
+        if (ctx.model?.provider !== provider || ctx.model.id !== id || !ctx.isIdle()) {
+          return this.json(res, 409, { error: "session changed while switching; check the current model and level" });
+        }
+      }
+      const level = thinkingLevel ?? (switching ? choice.thinkingLevel : undefined);
+      if (level !== undefined && ctx.thinkingLevel !== level) pi.setThinkingLevel(level);
+      safe(() => ctx.ui.notify("[pi-remote] model settings updated from web", "info"));
+      this.json(res, 200, { current: currentModel(ctx) });
+    } catch {
+      // Provider errors can include private URLs, auth commands or headers.
+      this.json(res, 503, { error: "could not apply model settings; check the model and login in pi" });
+    } finally {
+      if (bridge === this.bridge) this.changingModel = false;
+    }
+  }
+
+  private handleMessage(res: ServerResponse, bridge: Bridge, body: any): void {
     const text = typeof body?.text === "string" ? body.text : "";
     const mode = body?.mode === "steer" ? "steer" : body?.mode === "followUp" ? "followUp" : "send";
     if (!text.trim()) {
       this.json(res, 400, { error: "text is required" });
       return;
     }
-    if (bridge !== this.bridge) return this.json(res, 503, { error: "session changed" });
-    if (viewId !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
     const { pi, ctx } = bridge;
+    // TUI built-ins aren't in pi.getCommands(). Never send these to a model.
+    if (/^\/name(?:\s|$)/.test(text)) {
+      const name = text.slice(5).trim().replace(/[\r\n]+/g, " ");
+      if (name.length > 200 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
+        return this.json(res, 400, { error: "use up to 200 characters without control characters" });
+      }
+      try {
+        if (name && name !== pi.getSessionName()) pi.setSessionName(name);
+        const sessionName = pi.getSessionName() ?? null;
+        const result = !sessionName ? "Usage: /name <name>" : `${name ? "Session name set" : "Session name"}: ${sessionName}`;
+        this.forward({ type: "command", text: "/name", source: "web", result });
+        return this.json(res, 202, { ok: true, mode, command: true, sessionName });
+      } catch {
+        return this.json(res, 503, { error: "session name unavailable" });
+      }
+    }
+    if (/^\/(?:new|fork)(?:\s|$)/.test(text)) {
+      return this.json(res, 400, { error: "use New session or Fork and confirm the switch" });
+    }
     // Slash-command dispatch (TUI parity): with expandPromptTemplates set, pi
     // runs a registered extension command immediately — even while streaming;
     // /skill: and /template names expand to a user message; unknown /text
     // stays a literal message.
     const cmd = text.startsWith("/") ? commandFor(pi, text) : undefined;
     const runsCommand = cmd?.source === "extension";
+    if (!runsCommand && this.changingModel) return this.json(res, 409, { error: "model change in progress" });
     if (mode === "send" && !runsCommand) {
       const idle = safe(() => ctx.isIdle());
       if (idle === false) {
@@ -722,7 +885,7 @@ export class RemoteServer {
     // An executed command commits no transcript entry, so echo it on the
     // wire — without this, clients would see nothing for a /cmd from the web.
     if (runsCommand) this.forward({ type: "command", text, source: "web" });
-    this.json(res, 202, { ok: true, mode });
+    this.json(res, 202, { ok: true, mode, command: runsCommand || undefined });
   }
 
   private checkAuth(req: IncomingMessage, url: URL): boolean {
