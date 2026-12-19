@@ -57,7 +57,7 @@ tmux → pi TUI process
 ### 3.1 `extensions/pi-remote.ts` (entry)
 
 - Registers `/web` command (`start|stop|restart|status|url|config|bind <addr>`; `config` is a read-only provenance display — by pi convention, config files are edited by hand, cf. the bundled `sandbox` extension's `/sandbox`), plus `--web` / `--web-port` / `--web-bind` flags. Start/restart announce only the port (one note, no persistent status-bar entry); the URL(s) with token are on demand via `status` (alias `url`).
-- `session_start`: if a server is running → `rebind` to the new `{pi, ctx}` and push `session_changed` + fresh snapshot; else auto-start if `--web`.
+- `session_start`: rebind an active listener and push `session_changed` with a fresh snapshot. Only `reason: "startup"` honors `--web` to start a new listener, so an explicit stop persists across session replacement.
 - `session_shutdown`: stop on `quit`; otherwise detach and hand off the listener. `/tree` emits `session_tree` without replacement, so refresh the branch separately.
 - `attach()` subscribes typed session, agent and tool handlers only while serving. `detach()` removes them on stop or replacement. No partial tool results are forwarded.
 - `/web` commands run serially. Start and restart errors are reported via the TUI, not as unhandled promise rejections.
@@ -78,10 +78,10 @@ tmux → pi TUI process
 Single file, no CDN, no framework.
 
 - Token: URL `?t=` → `sessionStorage`; overlay form when missing or after 401 (token changes on restart).
-- `EventSource` with `retry: 2000`; on `hello` → full re-render; manual reconnect on error (distinguishes 401 → token overlay vs transient → backoff).
+- `EventSource` with `retry: 2000`; wait for `hello` and a rendered snapshot before enabling controls. On disconnect disable them immediately, show connection status and check for 401 (token overlay) vs transient failure (retry).
 - Transcript: user bubbles (source badge: terminal/web), assistant blocks (collapsible live **thinking** + markdown text), tool `<details>` (args + result, error styling), compaction dividers.
-- Streaming: `text_delta`/`thinking_delta` appended to buffers, flushed via `requestAnimationFrame`; finalized as markdown on `message_end`.
-- Composer: Enter = send (idle) or **steer** (busy), Follow-up button (busy), Stop (abort), Stop-server button.
+- Streaming: `text_delta`/`thinking_delta` appended to buffers, flushed via `requestAnimationFrame`; render the authoritative final message on `message_end`. Error and abort details use plain text in both live and historical messages. Check scroll position before appending or flushing, so large updates follow the bottom only when already near it.
+- Composer: Enter = send (idle) or **steer** (busy), Follow-up button (busy), Stop (abort), Stop-server button. All send paths share one pending request guard. A successful response clears only its submitted edit revision. Switching views sets aside the last unsent draft per session in tab memory; restoration is explicit. A live `/reload` of the same session keeps the editor intact.
 - Markdown: minimal DOM-building renderer (fenced code, inline code, bold/italic, links, headings, lists, blockquotes, hr). **No `innerHTML` on content** — safe against tool-output-injected markup.
 
 ## 4. Lifecycle
@@ -106,6 +106,7 @@ Single file, no CDN, no framework.
 
 ```jsonc
 {
+  "viewId": "…",                         // opaque target for messages and aborts
   "sessionId": "…", "sessionFile": "…" | null, "sessionName": "…" | null,
   "cwd": "/abs/path",
   "model": "provider/modelId" | null,     // custom providers may have URL-style ids
@@ -132,7 +133,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 
 | `type` | Fields | Source event |
 |---|---|---|
-| `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only) | `message_start` |
+| `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only) | `message_start` or first observed assistant partial if start missed |
 | `message_delta` | `event: { type: "text_delta"\|"thinking_delta", delta }` | `message_update` (delta-bearing only) |
 | `message_end` | `message` (sanitized) | `message_end` |
 | `tool_start` | `toolCallId`, `toolName`, `args` | `tool_execution_start` |
@@ -149,7 +150,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 
 Tool output arrives only as sanitized `toolResult` messages. If the browser missed `tool_start`, it creates a block from the result. The extension does not subscribe to `tool_execution_update`, whose raw partial results can include images.
 
-Client rule: on `hello` or `session_changed` → full re-render; `streaming` snapshot entries render as a live streaming assistant block so subsequent `message_delta` events append to it (deltas otherwise only make sense against a rendered streaming assistant block).
+Client rule: on `hello` or `session_changed` → full re-render; `streaming` snapshot entries render as a live streaming assistant block. When `/web` itself starts during a response, the first observed partial supplies `message_start` **instead of** its already included delta. The `message_end` payload replaces the buffered text and thinking, or creates a complete block if even the partial was missed.
 
 ### 5.3 HTTP API
 
@@ -158,11 +159,13 @@ Client rule: on `hello` or `session_changed` → full re-render; `streaming` sna
 | `GET /` | no | 200 HTML (`Referrer-Policy: no-referrer`) | — |
 | `GET /api/state` | yes | 200 snapshot | 401 |
 | `GET /api/stream` | yes | 200 SSE | 401, 429 (>5 clients) |
-| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy — except extension commands, which run immediately), 503 (send failed, e.g. stale session during replacement) |
-| `POST /api/abort` | yes | 200 | 409 (idle), 500 |
+| `POST /api/message` `{text, mode?}` | yes | 202 `{ok, mode}` | 400 (bad body/text), 401, 409 (`send` while busy — except extension commands, which run immediately), 412 (stale view), 503 (send failed, e.g. stale session during replacement) |
+| `POST /api/abort` | yes | 200 | 409 (idle), 412 (stale view), 500 |
 | `POST /api/stop` | yes | 200 (server stops ~50 ms later) | 401 |
 
-Non-matching: 404; wrong method: 405. During handoff, authenticated session routes return 503, but `/api/stop` remains available. A message request crossing a session change while reading its body is rejected with 503 rather than sent to the replacement.
+The browser sends `X-Pi-Remote-View: <viewId>` from its rendered snapshot on `/api/message` and `/api/abort`. The ID is stable across ordinary messages and reconnects, but changes on rebind or `/tree` (even if the session ID stays the same). Mismatches return 412 without acting. This precondition is **not** authentication; direct API calls without the header still target the current view and require a token.
+
+Non-matching: 404; wrong method: 405. During handoff, authenticated session routes return 503, but `/api/stop` remains available. A message request crossing a session change or branch switch while reading its body is rejected (503 for replacement, 412 for branch change).
 
 Slash-command dispatch (TUI parity): `text` is sent via `pi.sendUserMessage(text, { expandPromptTemplates: true, … })`, so the web composer behaves like the TUI input — a registered **extension command** (`/web …`) is executed immediately, even while the agent is streaming (that is why the 409 busy check is skipped for it); **skill** (`/skill:name`) and **prompt template** (`/name`) references expand into a user message; unknown `/text` is sent as a literal message. pi's built-in TUI commands (`/new`, `/model`, …) are not dispatchable through this path — they are TUI-only. The dispatchable set is exposed in the snapshot's `commands` (from `pi.getCommands()`). Because an executed command commits no transcript entry, the server emits the `command` wire event so clients can show what was dispatched.
 

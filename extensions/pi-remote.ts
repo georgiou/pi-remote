@@ -182,7 +182,8 @@ export default function (pi: ExtensionAPI) {
       attach(pi, ctx, server);
       server.refresh(event.reason);
       announce(ctx, server.info);
-    } else if (pi.getFlag("web") === true) {
+    } else if (event.reason === "startup" && pi.getFlag("web") === true) {
+      // --web is a launch option. A stopped server stays off across switches.
       return run("start", ctx);
     }
   });
@@ -231,8 +232,13 @@ function attach(pi: ExtensionAPI, ctx: ExtensionContext, server: RemoteServer): 
       send({ type: "message_start", message: sanitizeMessage(message), source: origin });
     }),
     pi.on("message_update", ({ message, assistantMessageEvent: ev }) => {
-      if (message.role === "assistant") inflight = message;
-      if (ev.type === "text_delta" || ev.type === "thinking_delta") {
+      if (message.role !== "assistant") return;
+      const missedStart = !inflight;
+      inflight = message;
+      if (missedStart) {
+        // /web was started mid-response. The partial includes this delta.
+        send({ type: "message_start", message: sanitizeMessage(message) });
+      } else if (ev.type === "text_delta" || ev.type === "thinking_delta") {
         send({ type: "message_delta", event: { type: ev.type, delta: ev.delta } });
       }
     }),

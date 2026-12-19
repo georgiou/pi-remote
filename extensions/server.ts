@@ -18,7 +18,7 @@
  * `?t=` query param, `Authorization: Bearer <token>`, or `x-pi-remote-token`.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
@@ -226,6 +226,8 @@ export class RemoteServer {
   /** Consecutive slow (backpressured) writes per SSE client, for stalled-client detection. */
   private slowClients = new WeakMap<ServerResponse, number>();
   private bridge?: Bridge;
+  // Target for browser actions. A branch switch does not change pi's session ID.
+  private viewId = randomUUID();
   private running = false;
   private pingTimer?: ReturnType<typeof setInterval>;
 
@@ -271,9 +273,11 @@ export class RemoteServer {
   rebind(bridge: Bridge): void {
     this.detach();
     this.bridge = bridge;
+    this.viewId = randomUUID();
   }
 
   refresh(reason: string): void {
+    if (reason === "tree") this.viewId = randomUUID();
     if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot() });
   }
 
@@ -472,6 +476,7 @@ export class RemoteServer {
     }
     const model = ctx.model;
     return {
+      viewId: this.viewId,
       sessionId: safe(() => ctx.sessionManager.getSessionId()) ?? null,
       sessionFile: safe(() => ctx.sessionManager.getSessionFile()) ?? null,
       sessionName: safe(() => pi.getSessionName()) ?? null,
@@ -521,6 +526,12 @@ export class RemoteServer {
     }
     const bridge = this.bridge;
     if (!bridge) return this.json(res, 503, { error: "session changing" });
+    // Direct API clients can omit this header to target the current session.
+    // The browser always sends the view it actually rendered.
+    const view = req.headers["x-pi-remote-view"];
+    if (req.method === "POST" && view !== undefined && view !== this.viewId) {
+      return this.json(res, 412, { error: "session or branch changed" });
+    }
 
     switch (url.pathname) {
       case "/api/state": {
@@ -535,7 +546,7 @@ export class RemoteServer {
       }
       case "/api/message": {
         if (req.method !== "POST") return this.notAllowed(res);
-        await this.handleMessage(req, res, bridge);
+        await this.handleMessage(req, res, bridge, this.viewId);
         return;
       }
       case "/api/abort": {
@@ -556,7 +567,7 @@ export class RemoteServer {
     }
   }
 
-  private async handleMessage(req: IncomingMessage, res: ServerResponse, bridge: Bridge): Promise<void> {
+  private async handleMessage(req: IncomingMessage, res: ServerResponse, bridge: Bridge, viewId: string): Promise<void> {
     let body: any;
     try {
       body = JSON.parse(await readBody(req));
@@ -571,6 +582,7 @@ export class RemoteServer {
       return;
     }
     if (bridge !== this.bridge) return this.json(res, 503, { error: "session changed" });
+    if (viewId !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
     const { pi, ctx } = bridge;
     // Slash-command dispatch (TUI parity): with expandPromptTemplates set, pi
     // runs a registered extension command immediately — even while streaming;

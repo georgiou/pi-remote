@@ -25,7 +25,7 @@ tmux → pi TUI (unchanged, yours)
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
 - **Start/stop at will** — `/web` in the TUI; `--web` flag; auto-stops on exit; survives `/new`, `/resume`, `/fork`
 - **Minimal overhead** — zero runtime dependencies (Node builtins only); no server, no timers, no event forwarding when no browser is connected
-- **Session-switch safe** — open tabs stay connected across `/new`, `/resume`, `/fork`, and `/reload`. `/tree` refreshes the displayed branch.
+- **Session-switch safe** — open tabs stay connected across `/new`, `/resume`, `/fork`, and `/reload`. `/tree` refreshes the displayed branch. The server rejects browser sends and aborts aimed at a previous session or branch.
 
 ## Install
 
@@ -73,7 +73,7 @@ In any pi TUI session (e.g. inside tmux):
 | Command | Effect |
 |---|---|
 | `/web` | Start the web view. When already running, show status (URL + token). |
-| `/web stop` | Stop the web view. |
+| `/web stop` | Stop the web view. It stays off across session switches and reloads, even with `--web`. |
 | `/web restart` | Restart with a fresh token (unless a fixed token is set in config). |
 | `/web status` | Show running state + URL(s) with token (on demand — nothing is shown persistently while running). `/web url` is an alias. |
 | `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
@@ -81,7 +81,12 @@ In any pi TUI session (e.g. inside tmux):
 
 
 **From the web:** type `/` in the composer — a dropdown lists the dispatchable commands (extension commands, prompt templates, skills; Enter/Tab completes). Extension commands like `/web status` run immediately — even while the agent is busy — and the TUI shows their output as usual; templates and skills expand into a message. Pi's built-in TUI commands (`/new`, `/model`, `/compact`, …) are terminal-only.
-CLI flags (auto-start on session start):
+
+While a submission is pending, you can keep typing. Enter, Send and Follow-up won't submit twice, and the reply won't erase later edits. On a session or branch switch, the tab sets aside the last unsent draft for that session. Use **Restore draft from this session** to bring it back. Drafts are kept in memory only, not saved across page reloads.
+
+The browser disables controls while disconnected and until it receives a fresh snapshot. Failed and aborted responses appear in the transcript. Scroll up to read without following new output; return to the bottom to follow it again.
+
+CLI flags (`--web` starts the server once at launch):
 
 ```bash
 pi --web                                # start on boot, default 127.0.0.1:4173

@@ -77,4 +77,9 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	if [ "$$code" != "202" ]; then echo "FAIL: /web stop from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 2; \
 	if ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: port still open after /web stop from web"; exit 1; fi; \
+	tmux send-keys -t "$$S" /new Enter; \
+	sleep 2; \
+	tmux send-keys -t "$$S" '/web status' Enter; \
+	sleep 1; \
+	tmux capture-pane -t "$$S" -p | grep -q 'pi-remote: not running' || { echo 'FAIL: --web restarted after stop + /new'; exit 1; }; \
 	echo "e2e OK"

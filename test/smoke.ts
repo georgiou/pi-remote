@@ -98,7 +98,7 @@ function makeBridge() {
 async function req(
   base: string,
   path: string,
-  opts: { method?: string; token?: string; body?: any; raw?: boolean } = {},
+  opts: { method?: string; token?: string; view?: string; body?: any; raw?: boolean } = {},
 ): Promise<{ status: number; body: any; headers: any }> {
   const url =
     opts.token !== undefined
@@ -107,7 +107,7 @@ async function req(
   const res = await fetch(url, {
     method: opts.method ?? "GET",
     body: opts.body ? JSON.stringify(opts.body) : undefined,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...(opts.view ? { "x-pi-remote-view": opts.view } : {}) },
   });
   const text = await res.text();
   return { status: res.status, body: opts.raw ? text : tryJson(text), headers: res.headers };
@@ -349,6 +349,9 @@ async function main() {
   const hello = await next();
   assert.equal(hello.event, "hello");
   assert.equal(hello.data.sessionId, "sid-123");
+  const view = hello.data.viewId;
+  assert.ok(typeof view === "string" && view.length > 0);
+  assert.equal(state.body.viewId, view, "snapshots of one view have the same target");
 
   // SSE: forwarded events (may be coalesced into one chunk — reader must handle both)
   server.forward({ type: "agent", phase: "start" });
@@ -507,6 +510,18 @@ async function main() {
       for (const s of [...socks, c6]) s.destroy();
       assert.equal(await waitFor(() => clients() === 0, 2000), true, "all clients cleaned up");
 
+      // A branch switch during body upload must not deliver to the new branch.
+      const body = JSON.stringify({ text: "for the previous branch" });
+      const upload = await raw(
+        `POST /api/message?t=${TH} HTTP/1.1\r\nhost: x\r\nexpect: 100-continue\r\ncontent-length: ${body.length}\r\n\r\n`,
+      );
+      assert.match(await firstLine(upload), / 100 /);
+      sH.refresh("tree");
+      upload.write(body);
+      assert.match(await firstLine(upload), / 412 /);
+      upload.destroy();
+      assert.equal(calls.send.length, 0);
+
       // 7. Stop with in-flight requests: stalled body + live SSE.
       const stalled = await raw(
         `POST /api/message?t=${TH} HTTP/1.1\r\nhost: x\r\ncontent-length: 999999\r\n\r\n`,
@@ -566,7 +581,7 @@ async function main() {
   }
 
   // message send (idle)
-  const m1 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "from web" } });
+  const m1 = await req(base, "/api/message", { method: "POST", token: T, view, body: { text: "from web" } });
   assert.equal(m1.status, 202);
   assert.equal(calls.send.length, 1);
   assert.deepEqual(calls.send[0], { text: "from web", opts: { expandPromptTemplates: true } });
@@ -615,14 +630,14 @@ async function main() {
   assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: "not json" })).status, 400);
 
   // abort
-  const a1 = await req(base, "/api/abort", { method: "POST", token: T });
+  const a1 = await req(base, "/api/abort", { method: "POST", token: T, view });
   assert.equal(a1.status, 200);
   assert.equal(calls.aborts, 1);
   setIdle(true);
   assert.equal((await req(base, "/api/abort", { method: "POST", token: T })).status, 409);
 
   // rebind (session replacement)
-  const { bridge: bridge2 } = makeBridge();
+  const { bridge: bridge2, calls: calls2, setIdle: setIdle2 } = makeBridge();
   let disposed = 0;
   bridge.dispose = () => disposed++;
   server.detach();
@@ -634,6 +649,17 @@ async function main() {
   assert.equal(disposed, 1);
   const state2 = await req(base, "/api/state", { token: T });
   assert.equal(state2.status, 200);
+  assert.notEqual(state2.body.viewId, view);
+  setIdle2(false);
+  for (const stale of [view, state2.body.viewId]) {
+    if (stale === state2.body.viewId) server.refresh("tree");
+    const opts = { method: "POST", token: T, view: stale };
+    assert.equal((await req(base, "/api/message", { ...opts, body: { text: "/web stop" } })).status, 412);
+    assert.equal((await req(base, "/api/abort", opts)).status, 412);
+  }
+  assert.equal(calls2.send.length, 0);
+  assert.equal(calls2.aborts, 0);
+  setIdle2(true);
 
   // fixed-token option
   const s2 = new RemoteServer(bridge2, { port: BASE_PORT + 50, bind: "127.0.0.1", token: "fixedtoken123" });

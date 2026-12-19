@@ -31,6 +31,7 @@ const B_TEXT = "This is the NEXT message.";
 
 const notified: string[] = [];
 let idle = true;
+let sessionId = "sid-repro";
 
 /** Committed session entries — grows as messages end (pi appends at message_end). */
 const entries: any[] = [
@@ -72,7 +73,7 @@ const bridgeCtx: any = {
   getContextUsage: () => ({ tokens: 1 }),
   ui: { notify: (m: string) => notified.push(m), setStatus: (_k: string, v: string) => statuses.push(v) },
   sessionManager: {
-    getSessionId: () => "sid-repro",
+    getSessionId: () => sessionId,
     getSessionFile: () => "/tmp/sid-repro.jsonl",
     getBranch: () => entries,
   },
@@ -136,7 +137,8 @@ class FakeEl {
   value = "";
   title = "";
   placeholder = "";
-  scrollHeight = 0;
+  // Simulate a tall message so checking atBottom *after* append would fail.
+  get scrollHeight() { return this.children.length * 200; }
   scrollTop = 0;
   clientHeight = 0;
   classList: any;
@@ -156,8 +158,8 @@ class FakeEl {
     this.children.push(c);
     return c;
   }
-  listeners: Record<string, () => Promise<void>> = {};
-  addEventListener(name: string, fn: () => Promise<void>) { this.listeners[name] = fn; }
+  listeners: Record<string, (event?: any) => void | Promise<void>> = {};
+  addEventListener(name: string, fn: (event?: any) => void | Promise<void>) { this.listeners[name] = fn; }
   focus() {}
   get textContent() {
     return deepText(this);
@@ -221,7 +223,7 @@ function makeClient(token: string, base: string, html: string) {
   const byId: Record<string, FakeEl> = {};
   for (const id of [
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop",
-    "toast", "overlay", "token-input", "token-go", "meta", "status-dot",
+    "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
   ]) {
     byId[id] = new FakeEl();
   }
@@ -266,6 +268,54 @@ async function waitForText(fn: () => string, needle: string, ms: number, what: s
   assert.ok(fn().includes(needle), `${what} — transcript:\n${fn()}`);
 }
 
+async function checkComposer(c: ReturnType<typeof makeClient>, view: string) {
+  const { byId, sandbox } = c;
+  const input = byId.input;
+  const type = (text: string) => { input.value = text; input.listeners.input(); };
+  const realFetch = sandbox.fetch;
+  const posts: any[] = [];
+  let finish!: (response: Response) => void;
+  sandbox.fetch = (_: string, options: any) => {
+    posts.push(options);
+    return new Promise<Response>((resolve) => { finish = resolve; });
+  };
+  type("first");
+  const sent = byId["btn-send"].listeners.click();
+  vm.runInContext('setBusy(false); setBusy(true)', sandbox);
+  input.listeners.keydown({ key: "Enter", preventDefault() {} });
+  byId["btn-queue"].listeners.click();
+  assert.equal(posts.length, 1, "Enter and follow-up share the pending send guard");
+  assert.equal(posts[0].headers["x-pi-remote-view"], view);
+  assert.ok(byId["btn-send"].disabled && byId["btn-queue"].disabled && !input.disabled);
+  type("next draft");
+  finish(new Response("{}", { status: 202 }));
+  await sent;
+  assert.equal(input.value, "next draft", "late response cannot erase edits");
+  const queued = byId["btn-queue"].listeners.click();
+  finish(new Response("{}", { status: 202 }));
+  await queued;
+  assert.equal(input.value, "", "unchanged draft clears on success");
+  type("not sent");
+  const stale = byId["btn-send"].listeners.click();
+  finish(new Response("{}", { status: 412 }));
+  await stale;
+  assert.equal(input.value, "not sent");
+  assert.match(byId.toast.textContent, /branch changed/);
+  const abort = byId["btn-abort"].listeners.click();
+  assert.equal(posts.at(-1).headers["x-pi-remote-view"], view);
+  finish(new Response("{}", { status: 412 }));
+  await abort;
+  sandbox.fetch = realFetch;
+}
+
+async function replaceSession(reason: string) {
+  await handlers.session_shutdown({ reason }, bridgeCtx);
+  assert.equal(handlers.message_start, undefined);
+  piRemote(fakePi);
+  flags.web = true;
+  await handlers.session_start({ reason }, bridgeCtx);
+}
+
 async function main() {
   // 1. Start the server through the real extension lifecycle (--web flag).
   await handlers["session_start"]({ reason: "startup" }, bridgeCtx);
@@ -307,6 +357,7 @@ async function main() {
 
   // 3. Client #1 loads the page mid-A.
   const c1 = makeClient(TOKEN, base, html);
+  assert.ok(c1.byId["btn-send"].disabled && c1.byId.input.disabled, "wait for hello before enabling input");
   await waitForText(c1.transcript, "hi there", 5000, "c1 initial snapshot");
   await waitForText(c1.transcript, "This", 2000, "c1 in-flight A prefix");
   {
@@ -377,6 +428,30 @@ async function main() {
   await waitForText(c2.transcript, B_TEXT, 2000, "c2 final B");
   console.log("[repro] both clients have the full transcript — ok");
 
+  // If /web starts mid-run, the first observed partial includes the delta.
+  // The final payload may differ from streamed text or arrive on its own.
+  emit("message_update", {
+    message: { role: "assistant", content: [{ type: "text", text: "prefix plus delta" }] },
+    assistantMessageEvent: { type: "text_delta", delta: "delta" },
+  });
+  await waitForText(c1.transcript, "prefix plus delta", 2000, "partial without start");
+  assert.ok(!c1.transcript().includes("deltadelta"));
+  emit("message_end", { message: { role: "assistant", content: [
+    { type: "thinking", thinking: "final thoughts" }, { type: "text", text: "corrected final" },
+  ] } });
+  await waitForText(c1.transcript, "corrected final", 2000, "canonical final message");
+  assert.match(c1.transcript(), /final thoughts/);
+  assert.ok(!c1.transcript().includes("prefix plus delta"));
+  emit("message_end", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "Model unavailable" } });
+  await waitForText(c1.transcript, "Error: Model unavailable", 2000, "error without start");
+  const transcript = c1.byId.transcript;
+  assert.equal(transcript.scrollTop, transcript.scrollHeight, "follow tall messages from the bottom");
+  transcript.scrollTop = 0;
+  emit("message_start", { message: { role: "assistant", content: [] } });
+  emit("message_end", { message: { role: "assistant", content: [], stopReason: "aborted" } });
+  await waitForText(c1.transcript, "Aborted", 2000, "aborted response");
+  assert.equal(transcript.scrollTop, 0, "don't pull a reader down from history");
+
   // 7. Metadata deltas compose, even when they arrive separately.
   emit("model_select", { model: { provider: "new", id: "model" } });
   emit("thinking_level_select", { level: "high" });
@@ -402,24 +477,54 @@ async function main() {
   assert.equal(c1.byId.input.disabled, false);
   c1.sandbox.fetch = realFetch;
 
+  await checkComposer(c1, (await state() as any).viewId);
+
   // 8. /tree replaces the entire branch; /reload hands the live SSE clients
   // to another factory without leaving old handlers or a stale context.
   entries.splice(0, entries.length, { type: "message", message: { role: "user", content: "other branch" } });
   emit("session_tree", {});
   await waitForText(c1.transcript, "other branch", 2000, "branch changed");
   assert.ok(!c1.transcript().includes(A_TEXT));
-  await handlers.session_shutdown({ reason: "reload" }, bridgeCtx);
-  assert.equal(handlers.message_start, undefined);
-  piRemote(fakePi);
-  await handlers.session_start({ reason: "reload" }, bridgeCtx);
+  assert.equal(c1.byId.input.value, "", "a draft can't follow a branch switch");
+  assert.equal(c1.byId["btn-restore"].hidden, false);
+  c1.byId["btn-restore"].listeners.click();
+  assert.equal(c1.byId.input.value, "not sent");
+  await replaceSession("reload");
   emit("message_start", { message: { role: "user", content: "after reload" } });
   await waitForText(c2.transcript, "after reload", 2000, "rebound SSE client");
+  await waitForText(c1.transcript, "after reload", 2000, "reloaded view");
+  assert.equal(c1.byId.input.value, "not sent", "same session reload preserves edits");
+  sessionId = "new-session";
+  entries[0].message.content = "new session transcript";
+  await replaceSession("new");
+  await waitForText(c1.transcript, "new session transcript", 2000, "session changed");
+  assert.equal(c1.byId.input.value, "");
+  assert.equal(c1.byId["btn-restore"].hidden, true, "other session cannot access previous draft");
+  sessionId = "sid-repro";
+  entries[0].message.content = "original session transcript";
+  await replaceSession("resume");
+  await waitForText(c1.transcript, "original session transcript", 2000, "session resumed");
+  c1.byId["btn-restore"].listeners.click();
+  assert.equal(c1.byId.input.value, "not sent");
+
+  const disconnect = vm.runInContext("es.onerror()", c2.sandbox);
+  for (const id of ["input", "btn-send", "btn-queue", "btn-abort", "btn-stop"]) {
+    assert.equal(c2.byId[id].disabled, true, `${id} must disable immediately on disconnect`);
+  }
   c2.close();
+  await disconnect;
   await c1.byId["btn-stop"].listeners.click();
   assert.equal(c1.byId["btn-stop"].disabled, true);
   await sleep(300);
   assert.equal(handlers.message_start, undefined, "HTTP stop removes event listeners");
-  console.log("\n[repro] PASS — stream, metadata, tool results, markdown, tree, reload and stop");
+  await replaceSession("new");
+  assert.equal(handlers.message_start, undefined, "--web stays off after HTTP stop");
+  await webCommand("start", bridgeCtx);
+  assert.ok(handlers.message_start);
+  await webCommand("stop", bridgeCtx);
+  await replaceSession("reload");
+  assert.equal(handlers.message_start, undefined, "--web stays off after command stop");
+  console.log("\n[repro] PASS — stream, errors, scroll, composer, drafts, disconnect, handoff and stop");
   process.exit(0);
 }
 
