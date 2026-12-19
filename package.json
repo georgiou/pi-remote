@@ -17,5 +17,11 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
     "jiti": "^2.6.0"
+  },
+  "overrides": {
+    "@earendil-works/pi-coding-agent@1.10.0": {
+      "minimatch": "11.0.19",
+      "semver": "7.8.6"
+    }
   }
 }
