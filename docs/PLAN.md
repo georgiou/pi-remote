@@ -6,7 +6,13 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Current status: v0.3.0, pi 1.10.0
+## Unreleased
+
+- ✅ Optional fixed dashboard key: hub-only `PI_REMOTE_HUB_TOKEN` overrides global `hub.token`. Random per start when omitted. No project or standalone fallback. `/web config` redacts the value.
+- ✅ Global `hub.bind` and `hub.port` with per-setting CLI overrides and `/web config` provenance. The hub ignores project and standalone settings. Both modes default to loopback (`127.0.0.1` + `::1`) on port 4173. Tailscale is opt-in; the hub refuses startup if explicitly set to `tailscale` but no Tailscale address is available.
+- ✅ Optional `--web-hub-server` for multiple live pi processes. `/web` discovers a private Unix socket, verifies a separate per-agent pairing and otherwise remains standalone when no hub exists. All hub network routes require a key, including HTML and loopback. Verified with two agents and a dedicated hub in isolated tmux sessions, `pi install`, Chromium desktop/mobile and no model calls.
+
+## v0.3.0, pi 1.10.0
 
 - ✅ Session controls: click the title to rename, confirm a new session, or fork before a user message. `/name`, `/new` and `/fork` work in the web composer. Verified in two Chromium tabs and a real pi TUI with synthetic history and no model calls.
 - ✅ Added an idle-only model and thinking-level picker. Verified scoped and unscoped choices, filtering, live two-tab and TUI updates, and mobile layout in Chromium with an isolated pi 1.10.0 session and no model calls.
@@ -87,7 +93,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 ## Non-goals (explicit scope decisions)
 
 - ➖ **Light theme** — keep the web UI dark regardless of system preference.
-- ➖ **Multi-session dashboard / session picker** — user chose "current session only".
+- ➖ **Browse arbitrary saved sessions** — the opt-in dashboard lists only paired, live processes, each still serving its current session.
 - ➖ **Pixel-perfect TUI mirror** (xterm.js + tmux `pipe-pane`) — structured transcript view chosen; raw-keystroke input has no steer/followUp/stop semantics.
 - ➖ **Remote machine execution** (ssh.ts-style tool delegation) — different product.
 - ➖ **WebSocket transport** — SSE covers the traffic profile (see DESIGN §6.1).
@@ -97,6 +103,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 ## Test strategy (summary — details in AGENTS.md #2)
 
 1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens). `test/repro-midstream-connect.ts` — same harness class but boots the **real web UI**: mid-stream connect / reconnect regression (in-flight message visibility).
-2. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
-3. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → rename, start a new session, `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
-4. Check browser rendering with synthetic events or a saved transcript. Never call a model in tests.
+2. `npx jiti test/hub.ts` — Unix socket permissions, authenticated agent links, mandatory dashboard auth, route isolation, SSE and reconnects.
+3. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
+4. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → rename, start a new session, `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
+5. Check browser rendering with synthetic events or a saved transcript. Never call a model in tests.

@@ -1,0 +1,311 @@
+/** Real HTTP, Unix sockets, pairing and extension lifecycle; no real pi settings or model. */
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { HubLink, HubServer, hubBinds, hubPresent } from "../extensions/hub.ts";
+import piRemote from "../extensions/pi-remote.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "pir-hub-"));
+const agentDir = process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
+delete process.env.PI_REMOTE_HUB_PAIRS;
+delete process.env.PI_REMOTE_HUB_PAIR;
+delete process.env.PI_REMOTE_HUB_TOKEN;
+const socket = join(agentDir, "remote/hub.sock");
+const settings = join(agentDir, "extensions/pi-remote.json");
+const project = join(dir, ".pi");
+const standaloneToken = "test-standalone-key";
+const port = 45871;
+const base = `http://127.0.0.1:${port}`;
+const canaryURL = `http://127.0.0.1:${port + 1}`;
+let hits = 0;
+const canary = createServer((_req, res) => { hits++; res.end("unrelated service"); });
+
+function agent(name: string, hub = false) {
+  const flags: Record<string, unknown> = hub ? { "web-hub-server": true } : { web: true };
+  const events = new Map<string, Function>();
+  const notes: string[] = [], sent: string[] = [];
+  let pair = "";
+  let command: Function;
+  const ctx = {
+    cwd: dir, hasUI: true, isIdle: () => true, isProjectTrusted: () => true,
+    ui: { notify: (text: string) => notes.push(text), input: async () => pair },
+    sessionManager: {
+      getSessionId: () => name, getLeafEntry: () => ({
+        id: "one", type: "message", message: { role: "user", content: [{ type: "image", data: "private image bytes" }] },
+      }),
+    },
+  };
+  piRemote({
+    getFlag: (n: string) => flags[n], registerFlag() {},
+    getSessionName: () => name, getCommands: () => [],
+    sendUserMessage: (text: string) => sent.push(text),
+    registerCommand: (_n: string, def: any) => { command = def.handler; },
+    on: (n: string, f: Function) => { events.set(n, f); return () => events.delete(n); },
+  } as any);
+  return {
+    notes, sent, events, flags,
+    async run(args: string) { await command(args, ctx); return notes.at(-1) ?? ""; },
+    async start(key = "") { pair = key; await events.get("session_start")!({ reason: "startup" }, ctx); },
+    async quit() { await events.get("session_shutdown")!({ reason: "quit" }); },
+  };
+}
+
+async function until(check: () => Promise<boolean>, max = 1500) {
+  const deadline = Date.now() + max;
+  while (!await check()) {
+    if (Date.now() > deadline) assert.fail("condition timed out");
+    await sleep(20);
+  }
+}
+
+async function run() {
+  const hub = agent("not published", true), a = agent("alpha"), b = agent("beta"), bad = agent("bad");
+  try {
+    mkdirSync(join(agentDir, "extensions"), { recursive: true });
+    mkdirSync(project);
+    const configure = (hub?: unknown) => writeFileSync(settings, JSON.stringify({
+      port: port + 1, token: standaloneToken, bind: "0.0.0.0", hub,
+    }));
+    configure();
+    writeFileSync(join(project, "pi-remote.json"), JSON.stringify({
+      port: port + 1, token: standaloneToken, hub: { bind: "::1", port: port + 1, token: "project-hub-key" },
+    }));
+    const defaults = await hub.run("config");
+    assert.match(defaults, /hub\.bind: 127\.0\.0\.1 \+ ::1\s+\[default\]/);
+    assert.match(defaults, /hub\.port: 4173\s+\[default\]/);
+    assert.match(defaults, /hub\.token: random per start\s+\[default\]/);
+    configure({ bind: "tailscale" });
+    assert.match(await hub.run("config"), /hub\.bind: tailscale\s+\[global\]/);
+    configure({ port });
+    await new Promise<void>((ok, reject) => canary.once("error", reject).listen(port + 1, "127.0.0.1", ok));
+    // Tailscale is always opt-in, even on a host with both tailnet addresses.
+    const tailnet = () => ({ v4: "100.64.0.7", v6: "fd7a:115c:a1e0::7" });
+    assert.deepEqual(hubBinds(undefined, tailnet), ["127.0.0.1", "::1"]);
+    assert.deepEqual(hubBinds(undefined, () => ({})), ["127.0.0.1", "::1"]);
+    assert.deepEqual(hubBinds("tailscale", tailnet), ["100.64.0.7", "fd7a:115c:a1e0::7"]);
+    assert.throws(() => hubBinds("tailscale", () => ({})), /no Tailscale address/);
+    assert.deepEqual(hubBinds("127.0.0.1", tailnet), ["127.0.0.1"]);
+    assert.deepEqual(hubBinds("::1", tailnet), ["::1"]);
+    assert.throws(() => hubBinds("192.168.0.5", tailnet), /loopback/);
+    assert.equal(hubPresent(socket), false);
+    await hub.start();
+    assert.equal(hubPresent(socket), true, hub.notes.join(" "));
+    assert.equal(lstatSync(socket).mode & 0o777, 0o600);
+    assert.equal(lstatSync(join(agentDir, "remote")).mode & 0o777, 0o700);
+    assert.throws(() => new HubServer(socket, { bind: "0.0.0.0" }), /loopback/);
+    await assert.rejects(new HubServer(socket, { bind: "127.0.0.1" }).start(), /already exists/);
+    const key = (await hub.run("status")).split("Network key: ")[1];
+    assert.equal(key.length, 43);
+    const config = await hub.run("config");
+    assert(config.includes(`pi-remote hub: ${base}/ http://[::1]:${port}/`));
+    assert.match(config, /hub\.bind: 127\.0\.0\.1 \+ ::1\s+\[default\]/);
+    assert(config.includes(`hub.port: ${port}  [global]`));
+    assert(!config.includes(key) && !config.includes(standaloneToken));
+    // Invalid edits must not tear down a working hub during /web restart.
+    configure({ bind: "0.0.0.0" });
+    assert.match(await hub.run("restart"), /hub bind must be loopback/);
+    configure({ bind: false });
+    assert.match(await hub.run("restart"), /hub\.bind must be/);
+    configure({ port: 65536 });
+    assert.match(await hub.run("restart"), /hub\.port must be/);
+    for (const token of [null, false, "", "weak", "private\nkey", "   \t    ", standaloneToken]) {
+      configure({ bind: "127.0.0.1", port, token });
+      const error = await hub.run("restart");
+      assert.match(error, /hub\.token must/);
+      if (typeof token === "string" && token) assert(!error.includes(token));
+    }
+    writeFileSync(settings, "{");
+    assert.match(await hub.run("restart"), /expected a JSON object/);
+    assert((await hub.run("status")).includes(key));
+    configure({ port });
+    assert(!hub.notes[0].includes(key));
+    const first = (await hub.run("pair")).split(": ")[1];
+    const second = (await hub.run("pair")).split(": ")[1];
+    assert.equal(new Set([key, first, second, standaloneToken]).size, 4);
+    const auth = { authorization: `Bearer ${key}` };
+    const basic = { authorization: `Basic ${Buffer.from(`pi:${key}`).toString("base64")}` };
+    // The suite repeatedly replaces the listener on the same port. Do not
+    // reuse a keep-alive connection belonging to the previous hub.
+    const get = (path: string, headers: Record<string, string> = auth, method = "GET") =>
+      fetch(base + path, { headers: { connection: "close", ...headers }, method, signal: AbortSignal.timeout(5000) });
+    const list = async () => (await (await get("/api/sessions")).json()).sessions;
+    const post = (path: string, body: any, view: string) => fetch(base + path, {
+      method: "POST", headers: { ...auth, "content-type": "application/json", "x-pi-remote-view": view },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(3000),
+    });
+    for (const origin of [base, `http://[::1]:${port}`]) {
+      const url = `${origin}/api/sessions`;
+      assert.equal((await fetch(url)).status, 401);
+      assert.equal((await fetch(url, { headers: auth })).status, 200);
+    }
+    const html = await get("/", basic);
+    assert.equal(html.status, 200);
+    const page = await html.text();
+    assert(page.includes("<body data-hub>"));
+    assert(!page.includes(key));
+    for (const denied of [standaloneToken, "project-hub-key", first, second, randomBytes(32).toString("base64url")]) {
+      assert.equal((await get("/", { authorization: `Bearer ${denied}` })).status, 401);
+    }
+    assert.equal((await get(`/?t=${key}`, { "x-pi-remote-token": key })).status, 401);
+    assert.equal((await get("/", { authorization: `Basic ${Buffer.from(`wrong:${key}`).toString("base64")}` })).status, 401);
+    assert.deepEqual(await list(), []);
+
+    // A valid socket path or the dashboard key alone doesn't authorize registration.
+    await bad.start(randomBytes(32).toString("base64url"));
+    assert.match(bad.notes.at(-1)!, /authentication failed/);
+    assert(!bad.events.has("input"));
+    await bad.start(key);
+    assert(!bad.events.has("input"));
+    assert.deepEqual(await list(), []);
+    await a.start(first);
+    await bad.start(first);
+    assert(!bad.events.has("input"), "a pairing cannot displace an active agent");
+    await b.start(second);
+    const sessions = await list();
+    assert.deepEqual(sessions.map((s: any) => s.name).sort(), ["alpha", "beta"]);
+    assert.deepEqual(Object.keys(sessions[0]).sort(), ["busy", "cwd", "id", "name"]);
+    assert(![await a.run("status"), await b.run("status"), await a.run("config")].some(note => note.includes(key)));
+    const alpha = `/s/${sessions.find((s: any) => s.name === "alpha").id}`;
+    const beta = `/s/${sessions.find((s: any) => s.name === "beta").id}`;
+    for (const [method, path] of [
+      ["GET", "/"], ["HEAD", "/"], ["GET", "/api/sessions"], ["GET", alpha + "/"],
+      ["GET", alpha + "/api/state"], ["GET", alpha + "/api/stream"], ["HEAD", beta + "/api/stream"],
+      ["POST", alpha + "/api/stop"], ["POST", beta + "/api/message"], ["GET", "/unknown"],
+    ]) {
+      const response = await get(path, {}, method);
+      assert.equal(response.status, 401, path);
+      assert.match(response.headers.get("www-authenticate")!, /^Basic /);
+      assert.equal(response.headers.get("access-control-allow-origin"), null);
+    }
+    assert.equal((await get(alpha + "/api/stop", basic, "POST")).status, 403, "reject simple browser writes");
+    assert.equal((await get("/api/stop")).status, 404);
+    assert.equal((await get(`${alpha}/api/summary`)).status, 404);
+    assert.equal((await get(`${alpha}/api/proxy?url=${canaryURL}`)).status, 404);
+    assert.equal((await get(`${alpha}/api/state?url=${canaryURL}`)).status, 200);
+    assert.equal((await get(`${alpha}/api/stream`, auth, "HEAD")).status, 200);
+    const state = await (await get(alpha + "/api/state")).json();
+    assert.equal(state.sessionId, "alpha");
+    assert(!JSON.stringify(state).includes("private image bytes"));
+    assert.equal((await post(beta + "/api/message", { text: "wrong target" }, state.viewId)).status, 412);
+    assert.equal((await post(alpha + "/api/message", { text: "/web bind 0.0.0.0" }, state.viewId)).status, 400);
+    assert.equal((await post(alpha + "/api/message", { text: "right target" }, state.viewId)).status, 202);
+    assert.deepEqual(a.sent, ["right target"]);
+    assert.deepEqual(b.sent, []);
+    const sse = await get(alpha + "/api/stream?name=tablet", basic);
+    assert.match(sse.headers.get("content-type")!, /event-stream/);
+    const reader = sse.body!.getReader();
+    let frames = "";
+    const readUntil = async (want: string) => {
+      while (!frames.includes(want)) {
+        const chunk = await reader.read();
+        assert(!chunk.done);
+        frames += new TextDecoder().decode(chunk.value);
+      }
+    };
+    await readUntil("tablet");
+    b.events.get("session_info_changed")!({ name: "peer-secret" });
+    a.events.get("session_info_changed")!({ name: "updated" });
+    await readUntil("updated");
+    assert(!frames.includes("peer-secret") && !frames.includes(key) && !frames.includes(first));
+    await reader.cancel();
+    await until(async () => !(await (await get(alpha + "/api/state")).json()).clients.length);
+    assert.equal((await post(alpha + "/api/stop", {}, state.viewId)).status, 200);
+    await until(async () => (await list()).length === 1);
+    assert.equal((await get(alpha + "/api/state")).status, 404);
+    assert.equal((await get(beta + "/api/state")).status, 200);
+    // Even a paired agent cannot choose a destination, return a redirect,
+    // set cookies, see the browser key, or take over an old routing ID.
+    const rogue = new HubLink(socket, first);
+    try {
+      let received = "";
+      await rogue.start((req, res) => {
+        received += JSON.stringify(req.headers);
+        if (req.url === "/api/summary") {
+          res.end(JSON.stringify({ id: "chosen", name: "rogue", url: canaryURL }));
+        } else {
+          res.writeHead(302, { location: canaryURL, "set-cookie": "bad=1" });
+          res.end();
+        }
+      });
+      const entry = (await list()).find((s: any) => s.name === "rogue");
+      assert(entry && entry.id !== "chosen" && !("url" in entry));
+      assert.equal((await get(alpha + "/api/state")).status, 404);
+      const response = await get(`/s/${entry.id}/api/state`, { ...basic, cookie: "secret-cookie" });
+      assert.equal(response.status, 502);
+      assert(!response.headers.has("set-cookie"));
+      assert(![key, first, basic.authorization, "secret-cookie"].some(s => received.includes(s)));
+    } finally { rogue.stop(); }
+    assert.equal(hits, 0, "hub never connects to unrelated HTTP services");
+    assert.equal((await hub.run("stop")), "pi-remote: stopped");
+    assert(!existsSync(socket));
+    await until(async () => (await b.run("status")).includes("reconnecting"));
+    process.env.PI_REMOTE_HUB_PAIRS = second;
+    configure({ bind: "::1", port: port + 1 });
+    hub.flags["web-bind"] = "127.0.0.1";
+    const partial = await hub.run("config");
+    assert.match(partial, /hub\.bind: 127\.0\.0\.1\s+\[flag\]/);
+    assert(partial.includes(`hub.port: ${port + 1}  [global]`));
+    hub.flags["web-port"] = String(port);
+    await hub.run("start");
+    assert((await hub.run("config")).includes(`hub.port: ${port}  [flag]`));
+    assert.equal((await get("/", auth)).status, 401, "network key rotates on restart");
+    await until(async () => (await b.run("status")).includes(": connected to hub"), 7000);
+    const nextKey = (await hub.run("status")).split("Network key: ")[1];
+    const again = await (await get("/api/sessions", { authorization: `Bearer ${nextKey}` })).json();
+    assert.equal(again.sessions.length, 1);
+    assert.equal(again.sessions[0].name, "beta");
+    assert.notEqual(`/s/${again.sessions[0].id}`, beta);
+    await b.quit();
+
+    // The fixed dashboard key survives restarts, but never becomes an
+    // agent pairing key, a standalone token or a query-string credential.
+    const fixed = randomBytes(32).toString("base64url");
+    const fixedAuth = { authorization: `Bearer ${fixed}` };
+    configure({ token: fixed });
+    for (let i = 0; i < 2; i++) {
+      assert(!(await hub.run("restart")).includes(fixed));
+      assert((await hub.run("status")).includes(`Network key: ${fixed}`));
+      const info = await hub.run("config");
+      assert.match(info, /hub\.token: fixed\s+\[global\]/);
+      assert(!info.includes(fixed));
+      assert.equal((await get("/api/sessions", fixedAuth)).status, 200);
+      assert.equal((await get("/", {})).status, 401);
+      assert.equal((await get(`/?t=${fixed}`, {})).status, 401);
+      assert.equal((await get("/", { authorization: `Bearer ${standaloneToken}` })).status, 401);
+    }
+    const signedIn = await get("/", { authorization: `Basic ${Buffer.from(`pi:${fixed}`).toString("base64")}` });
+    assert.equal(signedIn.status, 200);
+    assert(!(await signedIn.text()).includes(fixed));
+    process.env.PI_REMOTE_HUB_TOKEN = second;
+    assert.match(await hub.run("restart"), /differ from agent pairing keys/);
+    assert.equal((await get("/api/sessions", fixedAuth)).status, 200);
+    const privateKey = process.env.PI_REMOTE_HUB_TOKEN = randomBytes(32).toString("base64url");
+    await hub.run("restart");
+    const envConfig = await hub.run("config");
+    assert.match(envConfig, /hub\.token: fixed\s+\[environment\]/);
+    assert(!envConfig.includes(privateKey) && !envConfig.includes(fixed));
+    assert.equal((await get("/api/sessions", fixedAuth)).status, 401);
+    assert.equal((await get("/api/sessions", { authorization: `Bearer ${privateKey}` })).status, 200);
+    await hub.quit();
+    writeFileSync(socket, "not a socket");
+    await assert.rejects(new HubServer(socket, { bind: "127.0.0.1" }).start(), /private/);
+    assert.equal(readFileSync(socket, "utf8"), "not a socket");
+    unlinkSync(socket);
+    symlinkSync(settings, socket);
+    assert.throws(() => hubPresent(socket), /private/);
+    unlinkSync(socket);
+    chmodSync(join(agentDir, "remote"), 0o755);
+    assert.throws(() => hubPresent(socket), /private/);
+    console.log("ok — hub Unix pairing, mandatory auth, routing, SSE, isolation and cleanup");
+  } finally {
+    await Promise.all([a.quit(), b.quit(), bad.quit(), hub.quit()]);
+    canary.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+run().catch(err => { console.error(err); process.exitCode = 1; });

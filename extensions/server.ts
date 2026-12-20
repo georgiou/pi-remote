@@ -22,7 +22,9 @@
  * Auth: a random per-start token (or a fixed one from config). Accepted via
  * `?t=` query param, `Authorization: Bearer <token>`, or `x-pi-remote-token`.
  */
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage as HttpRequest, type Server } from "node:http";
+import type { Http2ServerRequest } from "node:http2";
+import type { HubLink } from "./hub.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
@@ -30,6 +32,18 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
+
+// Shared subset of node:http and node:http2's compatibility API.
+type IncomingMessage = HttpRequest | Http2ServerRequest;
+interface ServerResponse extends NodeJS.EventEmitter {
+  readonly headersSent: boolean;
+  writeHead(status: number, headers: Record<string, string>): void;
+  setHeader(name: string, value: string): void;
+  write(text: string): boolean;
+  end(): void;
+  end(text: string): void;
+  destroy(): void;
+}
 
 /** Live handle to the current session. Re-bound on session replacement. */
 export interface Bridge {
@@ -104,7 +118,8 @@ export function urlHost(addr: string): string {
   return addr.includes(":") ? `[${addr}]` : addr;
 }
 
-/** Default port when none is configured. */
+/** Both standalone and hub listeners are local-only unless explicitly configured. */
+export const DEFAULT_BINDS = ["127.0.0.1", "::1"] as const;
 export const DEFAULT_PORT = 4173;
 
 /** Coerce a configured/supplied port to a valid positive int port, or undefined. */
@@ -118,6 +133,7 @@ export interface RemoteConfig {
   port?: number;
   bind?: string;
   token?: string;
+  hub?: ServerOptions;
 }
 
 /** Result of reading one config file. */
@@ -126,8 +142,10 @@ export interface ConfigFileRead {
   value: Partial<RemoteConfig>;
   /** True when the file did not exist. */
   missing: boolean;
-  /** Parse error message when the file existed but was invalid. */
+  /** Read/parse error. Only an absent file should select hub defaults. */
   error?: string;
+  /** A bad hub section must not discard valid standalone settings. */
+  hubError?: string;
 }
 
 /** Read a single config file. Missing → {value:{},missing:true}; bad JSON → warn + ignore. */
@@ -135,8 +153,9 @@ export function readConfigFile(p: string): ConfigFileRead {
   let raw: string;
   try {
     raw = readFileSync(p, "utf8");
-  } catch {
-    return { value: {}, missing: true };
+  } catch (err: any) {
+    if (err.code === "ENOENT") return { value: {}, missing: true };
+    return { value: {}, missing: false, error: "cannot read config file" };
   }
   try {
     const parsed = JSON.parse(raw);
@@ -146,6 +165,27 @@ export function readConfigFile(p: string): ConfigFileRead {
     if (port !== undefined) value.port = port;
     if (typeof parsed.bind === "string" && parsed.bind) value.bind = parsed.bind;
     if (typeof parsed.token === "string" && parsed.token.length >= 8) value.token = parsed.token;
+    // Reject invalid hub settings without discarding valid standalone settings.
+    const hub = parsed.hub;
+    if (hub !== undefined) {
+      if (!hub || typeof hub !== "object" || Array.isArray(hub)) {
+        return { value, missing: false, hubError: "hub must be an object" };
+      }
+      if (hub.bind !== undefined && typeof hub.bind !== "string") {
+        return { value, missing: false, hubError: "hub.bind must be a string" };
+      }
+      const hubPort = normalizePort(hub.port);
+      if (hub.port !== undefined && hubPort === undefined) {
+        return { value, missing: false, hubError: "hub.port must be an integer from 1 to 65535" };
+      }
+      if (hub.token !== undefined && typeof hub.token !== "string") {
+        return { value, missing: false, hubError: "hub.token must be a string" };
+      }
+      value.hub = {};
+      if (hub.bind !== undefined) value.hub.bind = hub.bind;
+      if (hubPort !== undefined) value.hub.port = hubPort;
+      if (hub.token !== undefined) value.hub.token = hub.token;
+    }
     return { value, missing: false };
   } catch {
     // JSON.parse errors can include snippets of the secret token.
@@ -259,7 +299,7 @@ function clientName(name: string | null): string | null {
 }
 
 let htmlCache: string | undefined;
-function loadHtml(): string {
+export function loadHtml(): string {
   if (htmlCache !== undefined) return htmlCache;
   try {
     htmlCache = readFileSync(resolve(__dirname, "../web/index.html"), "utf8");
@@ -291,7 +331,7 @@ export class RemoteServer {
   private running = false;
   private pingTimer?: ReturnType<typeof setInterval>;
 
-  constructor(bridge: Bridge, opts: ServerOptions = {}) {
+  constructor(bridge: Bridge, opts: ServerOptions = {}, readonly hub?: HubLink) {
     this.bridge = bridge;
     let binds: string[];
     if (opts.bind === "tailscale") {
@@ -306,7 +346,7 @@ export class RemoteServer {
     } else {
       // Loopback by default — even when Tailscale is present. Tailnet
       // exposure is opt-in ("tailscale", an explicit IP, or 0.0.0.0/::).
-      binds = ["127.0.0.1", "::1"];
+      binds = [...DEFAULT_BINDS];
     }
     this.info = {
       port: normalizePort(opts.port) ?? DEFAULT_PORT,
@@ -365,25 +405,22 @@ export class RemoteServer {
     }).then(() => s);
   }
 
-  /** One node:http server (a server can only bind one address). */
-  private makeServer(): Server {
-    const s = createServer((req, res) => {
-      // A client dying mid-response surfaces as an async 'error' event on the
-      // response (write after end, socket reset) — NOT a sync throw. An
-      // unhandled 'error' event would crash the whole pi process, so swallow
-      // it: the client is gone and there is nothing to do.
-      res.on("error", () => undefined);
-      this.handle(req, res).catch((err) => {
-        // Log internally; don't echo unexpected errors (paths, internals) to clients.
-        console.error(`[pi-remote] request handler error: ${err?.message ?? err}`);
-        try {
-          if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "internal error" }));
-        } catch {
-          /* ignore */
-        }
+  private serve(req: IncomingMessage, res: ServerResponse): void {
+    // A client dying mid-response surfaces as an async error, not a throw.
+    res.on("error", () => undefined);
+    this.handle(req, res).catch((err) => {
+      console.error(`[pi-remote] request handler error: ${err?.message ?? err}`);
+      // The peer may have closed the stream while an operation was awaiting pi.
+      safe(() => {
+        if (res.headersSent) res.destroy();
+        else this.json(res, 500, { error: "internal error" });
       });
     });
+  }
+
+  /** One node:http server (a server can only bind one address). */
+  private makeServer(): Server {
+    const s = createServer((req, res) => this.serve(req, res));
     // Bound total connections per socket (FD exhaustion) if bound non-loopback.
     s.maxConnections = 100;
     return s;
@@ -391,10 +428,26 @@ export class RemoteServer {
 
   async start(): Promise<ServerInfo> {
     if (this.running) return this.info;
-    // One server per bound address, all on the SAME port. Port fallback rolls
-    // back the whole set and retries the next port, so the URL is one port for
-    // every bound address.
-    let servers: Server[] = [];
+    const servers: Server[] = [];
+    if (this.hub) await this.hub.start((req, res) => this.serve(req, res));
+    else await this.listen(servers);
+    this.httpServers = servers;
+    this.running = true;
+    this.pingTimer = setInterval(() => {
+      for (const res of this.clients.keys()) {
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 20_000);
+    this.pingTimer.unref?.();
+    return this.info;
+  }
+
+  private async listen(servers: Server[]): Promise<void> {
+    // All addresses must bind the same port. Roll back the whole set on fallback.
     let bound: number | undefined;
     outer: for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
       const port = this.info.port + offset;
@@ -410,7 +463,7 @@ export class RemoteServer {
             /* ignore */
           }
         }
-        servers = [];
+        servers.length = 0;
         if (err?.code !== "EADDRINUSE") throw err;
         continue outer;
       }
@@ -422,7 +475,6 @@ export class RemoteServer {
         `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${Math.min(65535, this.info.port + PORT_FALLBACK)}`,
       );
     }
-    this.httpServers = servers;
     this.info.port = bound;
     const first = this.info.binds[0];
     const host =
@@ -430,18 +482,6 @@ export class RemoteServer {
         ? "localhost"
         : urlHost(first);
     this.info.url = `http://${host}:${bound}`;
-    this.running = true;
-    this.pingTimer = setInterval(() => {
-      for (const res of this.clients.keys()) {
-        try {
-          res.write(": ping\n\n");
-        } catch {
-          /* ignore */
-        }
-      }
-    }, 20_000);
-    this.pingTimer.unref?.();
-    return this.info;
   }
 
   async stop(): Promise<void> {
@@ -457,6 +497,7 @@ export class RemoteServer {
       }
     }
     this.clients.clear();
+    this.hub?.stop();
     const servers = this.httpServers;
     this.httpServers = [];
     await Promise.all(
@@ -671,6 +712,14 @@ export class RemoteServer {
       return this.json(res, 412, { error: "session or branch changed" });
     }
 
+    if (this.hub && url.pathname === "/api/summary" && req.method === "GET") {
+      // Listing agents must not serialize history, previews or credentials.
+      return this.json(res, 200, {
+        name: safe(() => bridge.pi.getSessionName()?.slice(0, 200)),
+        cwd: bridge.ctx.cwd.slice(-512),
+        busy: !bridge.ctx.isIdle(),
+      });
+    }
     switch (url.pathname) {
       case "/api/state": {
         if (req.method !== "GET") return this.notAllowed(res);
@@ -690,7 +739,8 @@ export class RemoteServer {
         if (req.method !== "GET" && req.method !== "HEAD") return this.notAllowed(res);
         if (this.clients.size >= MAX_CLIENTS) return this.json(res, 429, { error: "too many clients" });
         if (req.method === "HEAD") {
-          res.writeHead(200, { "cache-control": "no-store" }).end();
+          res.writeHead(200, { "cache-control": "no-store" });
+          res.end();
           return;
         }
         this.addClient(res, clientName(url.searchParams.get("name")));
@@ -793,7 +843,7 @@ export class RemoteServer {
     if (thinkingLevel !== undefined && !bridge.getSupportedThinkingLevels(choice.model).includes(thinkingLevel)) {
       return this.json(res, 400, { error: "unsupported thinking level" });
     }
-    const switching = current?.provider !== provider || current.id !== id;
+    const switching = !current || current.provider !== provider || current.id !== id;
     if (!switching && (thinkingLevel === undefined || current.thinkingLevel === thinkingLevel)) {
       return this.json(res, 200, { current });
     }
@@ -806,7 +856,7 @@ export class RemoteServer {
         // Provider auth and extension hooks can yield. Never follow a switch
         // with a thinking change on a replacement session, branch or model.
         if (bridge !== this.bridge || viewId !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
-        if (ctx.model?.provider !== provider || ctx.model.id !== id || !ctx.isIdle()) {
+        if (!ctx.model || ctx.model.provider !== provider || ctx.model.id !== id || !ctx.isIdle()) {
           return this.json(res, 409, { error: "session changed while switching; check the current model and level" });
         }
       }
@@ -830,6 +880,10 @@ export class RemoteServer {
       return;
     }
     const { pi, ctx } = bridge;
+    // A dashboard command must not switch an agent to listening on TCP.
+    if (this.hub && /^\/web(?:\s|$)/.test(text) && !/^\/web(?: +(?:start|status|url|config|stop))?\s*$/.test(text)) {
+      return this.json(res, 400, { error: "change sharing mode from the agent terminal" });
+    }
     // TUI built-ins aren't in pi.getCommands(). Never send these to a model.
     if (/^\/name(?:\s|$)/.test(text)) {
       const name = text.slice(5).trim().replace(/[\r\n]+/g, " ");
@@ -894,9 +948,10 @@ export class RemoteServer {
       url.searchParams.get("t") ??
       (typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7) : undefined) ??
       (typeof req.headers["x-pi-remote-token"] === "string" ? req.headers["x-pi-remote-token"] : undefined);
-    if (!provided) return false;
+    const expected = this.hub ? this.hub.token : this.info.token;
+    if (!provided || !expected) return false;
     const a = Buffer.from(String(provided));
-    const b = Buffer.from(this.info.token);
+    const b = Buffer.from(expected);
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
@@ -924,7 +979,7 @@ export class RemoteServer {
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache, no-transform",
-        connection: "keep-alive",
+        ...(this.hub ? {} : { connection: "keep-alive" }),
       });
       res.write(`retry: 2000\n\nevent: hello\ndata: ${hello}\n\n`);
     } catch (err) {
@@ -945,7 +1000,7 @@ export class RemoteServer {
   }
 }
 
-async function readBody(req: IncomingMessage): Promise<string> {
+export async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {

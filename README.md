@@ -2,7 +2,7 @@
 
 Live web view + full control for your current **pi** session. Watch your tmux session from a browser — on the same machine or anywhere on your Tailscale network — and send prompts, steer, or stop the agent from the web. The terminal keeps working normally the whole time; both clients see the same session.
 
-Built as a pi extension that runs **in-process**. The web server is **off by default** and only exists while you have started it, so the overhead when unused is zero.
+Built as a pi extension that runs **in-process**. The web server is **off by default**. Use it standalone or run the [optional hub](#multiple-agents-on-one-host) to control several live pi processes from one authenticated dashboard.
 
 ```
 tmux → pi TUI (unchanged, yours)
@@ -79,10 +79,12 @@ In any pi TUI session (e.g. inside tmux):
 
 | Command | Effect |
 |---|---|
-| `/web` | Start the web view. When already running, show status (URL + token). |
+| `/web` | Start the web view. Detect a local hub, otherwise run standalone. When already running, show status. |
+| `/web standalone` | Start a separate HTTP server without checking for a hub. |
+| `/web pair` | In the hub terminal only: generate a pairing key for one agent. |
 | `/web stop` | Stop the web view. It stays off across session switches and reloads, even with `--web`. |
-| `/web restart` | Restart with a fresh token (unless a fixed token is set in config). |
-| `/web status` | Show running state + URL(s) with token (on demand — nothing is shown persistently while running). `/web url` is an alias. |
+| `/web restart` | Repeat detection. Random tokens rotate; fixed tokens stay the same unless you change them. |
+| `/web status` | Show standalone URL(s) with token, hub connection status, or dashboard credentials (hub terminal only). `/web url` is an alias. |
 | `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP (v4/v6), `0.0.0.0`, `::`, or `tailscale` (v4+v6). |
 
@@ -97,7 +99,7 @@ In any pi TUI session (e.g. inside tmux):
 
 New and Fork are available only when pi is idle. Both switch the terminal and every connected tab. Fork puts the selected message’s text in the initiating tab’s composer and replaces the terminal editor text, just like pi’s `/fork`. Nothing is sent automatically. These three session commands never go to the model.
 
-Run `/web status` or `/web url` in the terminal or browser to show the listening addresses and port in connected tabs. Choose **Copy URL with token** for a private link. If your browser blocks clipboard access, copy it from the dialog instead. The token stays out of the web transcript. Other extension command notifications still appear only in the terminal.
+In standalone mode, run `/web status` or `/web url` in the terminal or browser to show the listening addresses and port in connected tabs. Choose **Copy URL with token** for a private link. If your browser blocks clipboard access, copy it from the dialog instead. The token stays out of the web transcript. Other extension command notifications still appear only in the terminal.
 
 While a submission is pending, you can keep typing. Enter, Send and Follow-up won't submit twice, and the reply won't erase later edits. On a session or branch switch, the tab sets aside the last unsent draft for that session. Use **Restore draft from this session** to bring it back. Drafts are kept in memory only, not saved across page reloads.
 
@@ -121,44 +123,71 @@ pi --web --web-port 4174                # custom port
 pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detected)
 ```
 
+### Multiple agents on one host
+
+Install the same package with `pi install` as above. No second installation, daemon or sandbox is required. On Unix with Node 22:
+
+1. In a dedicated terminal, run `pi --web-hub-server`. Leave it running. Its own pi session is **not** published. Like standalone mode, the hub listens only on loopback (`127.0.0.1` and `::1`) on port `4173` by default. Use `--web-port 4174` if 4173 is taken, or [opt in to Tailscale](#tailscale-access) for remote access.
+2. In that terminal, run `/web status`. Open the displayed address and sign in with **username `pi` and the network key as the password**. The key is random per hub start unless you [configure a fixed hub token](#config-files). The extension never puts it in a URL or writes it to disk. All hub pages, APIs and streams require it, including on localhost. Anyone with this key controls **all paired agents**. Use a trusted browser; browsers may cache HTTP Basic credentials.
+3. Run `/web pair` in the hub terminal. In an agent, run `/web` or start `pi --web`. Paste the **agent pairing key**, not the network key, into the pairing prompt. Repeat with a new pairing key per agent. The dashboard lists connected agents; select one to open the usual session UI.
+4. `/web stop` in an agent disconnects just that agent. In the hub terminal it shuts down the dashboard. Agents retry a lost link but never open a TCP port on disconnect. After a hub restart, sign in again if the network key changed. Use `/web pair` and `/web restart` to re-pair agents with new pairing keys.
+
+**Local discovery:** agents connect only to `~/.pi/remote/hub.sock` (`<agent-dir>/remote/hub.sock` with a custom agent directory). The hub creates a private directory (`0700`) and socket (`0600`). With bwrap, make that directory visible at the same location in each sandbox. The socket is not proof of identity: a separate pairing key authenticates both ends. Keep the hub's code and credentials outside other agents' write access; a shared writable home is not isolation between same-UID processes.
+
+With no socket or configured pairing, `/web` works as before. Unsafe permissions, failed authentication or a stale socket stop startup rather than silently exposing a listener. If the hub crashed, verify no hub is running before removing a stale `hub.sock`. `/web standalone` and `/web bind <addr>` explicitly bypass discovery.
+
+For unattended pairing, give the hub a comma-separated `PI_REMOTE_HUB_PAIRS` list of independent random secrets and each agent just its own `PI_REMOTE_HUB_PAIR`. Generate each with `node -p 'require("node:crypto").randomBytes(32).toString("base64url")'`. Pass them privately to the respective processes, not via a shared profile or project file. Reusing these pairings across hub restarts allows automatic reconnection. They never authorize dashboard access.
+
 ### Tailscale access
 
+Both modes default to loopback. To listen on your tailnet instead, choose one:
+
 ```bash
-pi --web --web-bind tailscale
+pi --web --web-bind tailscale             # standalone
+pi --web-hub-server --web-bind tailscale  # dashboard
 ```
 
-pi-remote finds your Tailscale address(es) on the Linux `tailscale0` interface — the tailnet IPv4 and IPv6 — and listens on **all of them, same port, no other interface**. `/web status` prints the URL(s); open `http://<tailscale-ip>:4173/?t=<token>` or `http://[fd7a:…]:4173/?t=<token>` from any device on your tailnet. (Detection is Linux-only; elsewhere, pass the address explicitly.)
+pi-remote listens on the IPv4 and IPv6 addresses it finds on Linux `tailscale0`, on the same port and no other interface. The hub refuses to start in this mode if it finds no Tailscale address. `/web status` prints the URL(s). For the hub, sign in as `pi` with the network key; standalone URLs include the token.
 
-A specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) show in `/web status` alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
+In **standalone mode only**, a specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) show in `/web status` alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
 
 ### Config files
 
-The project can override **only the port**. Pi may automatically trust a folder containing only `.pi/pi-remote.json`, so project `bind` and `token` are always ignored. Explicit `/web bind` and `--web` flags take precedence over file settings. Bare `--web` respects the configured port.
+The project can override **only the standalone port**. Pi may automatically trust a folder containing only `.pi/pi-remote.json`, so project `bind`, `token` and `hub` settings are always ignored. Explicit `/web bind` and CLI flags take precedence over file settings.
 
 | Scope | Path | Notes |
 |---|---|---|
-| Global | `~/.pi/agent/extensions/pi-remote.json` (or `<agent-dir>/extensions/pi-remote.json`) | `port`, `bind`, `token` |
-| Project | `<project>/.pi/pi-remote.json` | `port` only, for trusted projects |
+| Global | `~/.pi/agent/extensions/pi-remote.json` (or `<agent-dir>/extensions/pi-remote.json`) | Standalone `port`, `bind`, `token`; hub `hub.bind`, `hub.port`, `hub.token` |
+| Project | `<project>/.pi/pi-remote.json` | Standalone `port` only, for trusted projects |
 
-Example global config:
+Example global config for IPv4 loopback only (omit both `bind` fields to listen on IPv6 loopback too):
 
 ```json
 {
+  "bind": "127.0.0.1",
   "port": 4173,
-  "bind": "tailscale",
-  "token": "a-fixed-token-min-8-chars"
+  "hub": {
+    "bind": "127.0.0.1",
+    "port": 4173
+  }
 }
 ```
 
-Omit `token` to generate a random one on each start. For a fixed URL, use a long random secret (minimum 8 characters) in the global file. Ports must be integers from 1 through 65535. `/web config` shows the configured values and active listener without printing the token.
+**Hub:** `--web-bind` and `--web-port` override the corresponding `hub` settings independently. Omit `hub.bind` for both loopback addresses, or set it to `127.0.0.1`, `::1` or `tailscale`. `hub.port` defaults to `4173`. The hub never inherits top-level settings. Run `/web config` in the hub terminal to see each setting's source and the active listener without revealing the token. Apply edits with `/web restart`, which clears interactive pairings.
+
+**Hub network key:** authentication is always required. The hub uses `PI_REMOTE_HUB_TOKEN` first, then `hub.token` in the global file, otherwise a fresh random key per start. For a fixed key, generate one with `node -p 'require("node:crypto").randomBytes(32).toString("base64url")'`. Use a unique value (8–256 printable ASCII characters, no spaces), distinct from the standalone token and agent pairing keys. Blank or invalid values prevent startup.
+
+**Shared sandbox home:** anyone who can read `hub.token` can control every paired agent. Prefer a random key or inject `PI_REMOTE_HUB_TOKEN` only into the dedicated hub process. Do not put it in a shared shell profile or project config. If you use a private global file, restrict it to your user (`chmod 600`); that does not isolate processes sharing your UID.
+
+**Standalone:** omit `token` to generate a random one on each start. For a fixed URL, use a long random secret (minimum 8 characters) in the global file. All ports must be integers from 1 through 65535.
 
 ## Security model
 
-- Default bind is loopback (`127.0.0.1` + `::1`) — only local processes can reach it, **even when Tailscale is present** (tailnet binding is opt-in via `tailscale`, an explicit IP, or `0.0.0.0`/`::`); the token protects against other local users/processes.
+- **Standalone and hub** default to loopback (`127.0.0.1` + `::1`), even when Tailscale is present. The hub rejects LAN and wildcard binds.
 - Over Tailscale, access is protected by Tailscale ACLs **plus** the token. Treat the token like a password: anyone with it has full control of the agent (it can run tools, e.g. bash).
-- Tokens are compared in constant time; the static page is public but contains no session data — every data route requires the token.
+- Tokens are compared in constant time. Only the standalone static page is public; the hub checks its own network key before serving even HTML. HTTP Basic is not encryption: keep access on loopback, an SSH tunnel or Tailscale.
 - CORS headers are intentionally absent — the UI is served same-origin, so a page on another origin cannot read the stream or send messages.
-- The token travels in the URL (`?t=`) for the SSE stream; the web UI moves it to `sessionStorage` and strips it from the URL bar on load, and the page is served with `Referrer-Policy: no-referrer`.
+- In standalone mode the token travels in the URL (`?t=`) for the SSE stream; the web UI moves it to `sessionStorage` and strips it from the URL bar on load, and the page is served with `Referrer-Policy: no-referrer`.
 - Terminal input is previewed (≤120 chars) in connected browsers so you can see what's being typed in the TUI.
 - Max 5 concurrent browser clients; SSE pings every 20 s; stalled SSE clients are dropped rather than buffered; image payloads are stripped from the wire (including custom messages).
 
@@ -187,6 +216,8 @@ Omit `token` to generate a random one on each start. For a fixed URL, use a long
 ```
 extensions/pi-remote.ts   extension entry: commands, flags, lifecycle, event bridge
 extensions/server.ts      HTTP + SSE server, auth, snapshot, tailscale detection
+extensions/hub.ts         optional keyed dashboard and paired Unix socket links
+test/hub.ts               hub auth, routing and lifecycle tests
 web/index.html            single-page UI (no CDN, no build step)
 test/smoke.ts             node-level smoke tests (fake bridge, real HTTP)
 docs/                     design + plan

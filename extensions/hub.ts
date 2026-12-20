@@ -1,0 +1,337 @@
+/** Optional pi-remote hub. Only agents initiate connections. The hub never
+ * dials a host, port or socket supplied by an agent or a browser. */
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
+import * as http from "node:http";
+import * as h2 from "node:http2";
+import { dirname } from "node:path";
+import * as tls from "node:tls";
+import { DEFAULT_BINDS, DEFAULT_PORT, detectTailscaleIps, loadHtml, readBody, urlHost, type ServerOptions } from "./server.ts";
+
+// Bind only a private filesystem socket, never an abstract socket or a TCP
+// fallback. Node can silently truncate long Unix socket paths on some systems.
+export function hubPresent(path: string): boolean {
+  const dir = lstatSync(dirname(path), { throwIfNoEntry: false });
+  if (!dir) return false;
+  if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o777) !== 0o700) {
+    throw new Error(`expected a private (0700) hub directory: ${dirname(path)}`);
+  }
+  if (Buffer.byteLength(path) > 103) throw new Error("hub socket path too long");
+  const socket = lstatSync(path, { throwIfNoEntry: false });
+  if (!socket) return false;
+  if (!socket.isSocket() || socket.uid !== dir.uid || (socket.mode & 0o777) !== 0o600) {
+    throw new Error(`expected a private (0600) hub socket: ${path}`);
+  }
+  return true;
+}
+
+// Unix permissions alone cannot authenticate another sandbox running as the
+// same uid. Use Node's PSK-only TLS over the socket with a distinct random
+// secret per pairing. No certificate suites, no plaintext registration key.
+const cipher = "ECDHE-PSK-CHACHA20-POLY1305";
+const transport = {
+  ciphers: cipher, minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ALPNProtocols: ["h2"],
+} as const;
+const newKey = () => randomBytes(32).toString("base64url");
+// Give the existing per-request token check a fresh credential bound to
+// this TLS session. Neither the browser key nor a pairing key is forwarded.
+const channelToken = (socket: tls.TLSSocket) =>
+  socket.exportKeyingMaterial(32, "EXPORTER-pi-remote", Buffer.from("v1")).toString("base64url");
+function identity(key: string): string {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error("invalid agent pairing key");
+  return createHash("sha256").update(key).digest("hex");
+}
+
+/** One outbound connection. HTTP/2 multiplexes the fixed pi operations and
+ * SSE streams backwards over it. The agent's HTTP server never calls listen. */
+export class HubLink {
+  private socket?: tls.TLSSocket;
+  private retry?: NodeJS.Timeout;
+  private active = false;
+  token?: string;
+  get connected(): boolean { return !!this.token; }
+
+  constructor(readonly path: string, private readonly key: string) {}
+
+  async start(serve: (req: h2.Http2ServerRequest, res: h2.Http2ServerResponse) => void): Promise<void> {
+    const id = identity(this.key);
+    const server = h2.createServer({ settings: { maxConcurrentStreams: 20 } }, serve);
+    server.on("sessionError", () => {});
+    server.on("session", session => session.on("stream", stream => stream.on("error", () => {})));
+    const connect = () => new Promise<void>((resolve, reject) => {
+      if (!hubPresent(this.path)) throw new Error("hub socket missing");
+      const socket = this.socket = tls.connect({
+        ...transport, path: this.path,
+        // Certificate verification is inapplicable to a PSK-only cipher.
+        // Both peers have to prove knowledge of the pairing key to finish TLS.
+        rejectUnauthorized: false,
+        pskCallback: () => ({ identity: id, psk: Buffer.from(this.key) }),
+      });
+      const deadline = setTimeout(() => socket.destroy(), 5000);
+      socket.on("error", () => socket.destroy());
+      socket.once("close", () => {
+        clearTimeout(deadline);
+        this.token = undefined;
+        reject(new Error("hub connection or authentication failed; check /web pair in the hub"));
+        if (this.active) this.schedule(connect);
+      });
+      socket.once("secureConnect", () => {
+        if (socket.getCipher().name !== cipher || socket.alpnProtocol !== "h2") return socket.destroy();
+        clearTimeout(deadline);
+        this.token = channelToken(socket);
+        this.active = true;
+        server.emit("connection", socket);
+        resolve();
+      });
+    });
+    await connect();
+  }
+
+  // Losing a hub must never start a standalone listener or replay a request.
+  private schedule(connect: () => Promise<void>): void {
+    if (!this.active || this.retry) return;
+    this.retry = setTimeout(() => {
+      this.retry = undefined;
+      connect().catch(() => this.schedule(connect));
+    }, 5000);
+    this.retry.unref();
+  }
+
+  stop(): void {
+    this.active = false;
+    clearTimeout(this.retry);
+    this.socket?.destroy();
+  }
+}
+
+const routes = new Set([
+  "GET state", "GET history", "GET stream", "HEAD stream", "GET models",
+  "POST model", "POST session", "POST message", "POST abort", "POST stop",
+]);
+
+type Peer = { id: string; channel: h2.ClientHttp2Session; token: string };
+
+/** Bounded summary, not /api/state. Never trust an agent to supply its own
+ * routing ID, a URL, markup, or additional fields for the dashboard. */
+function summary({ id, channel, token }: Peer) {
+  return new Promise<Record<string, unknown> | null>(resolve => {
+    const req = channel.request({ ":path": "/api/summary", authorization: `Bearer ${token}` });
+    const timer = setTimeout(() => req.close(), 1500);
+    let text = "";
+    req.setEncoding("utf8");
+    req.on("data", chunk => {
+      if (text.length + chunk.length > 8192) req.destroy();
+      else text += chunk;
+    });
+    req.on("error", () => resolve(null));
+    req.on("close", () => { clearTimeout(timer); resolve(null); });
+    req.on("end", () => {
+      try {
+        const data = JSON.parse(text);
+        const label = (v: unknown) => typeof v === "string" ? v.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, 512) : "";
+        resolve({ id, name: label(data.name), cwd: label(data.cwd), busy: data.busy === true });
+      } catch { resolve(null); }
+    });
+    req.end();
+  }).catch(() => null);
+}
+
+function fail(res: http.ServerResponse, status: number): void {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) res.destroy();
+  else res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: http.STATUS_CODES[status] }));
+}
+
+// Validate without probing the network so /web config also works offline.
+export function resolveHubBind(bind?: string) {
+  if (bind === undefined || bind === "tailscale" || bind === "127.0.0.1" || bind === "::1") return bind;
+  throw new Error("hub bind must be loopback (127.0.0.1 or ::1) or tailscale");
+}
+
+// A fixed key must work as both a Basic password and a Bearer credential.
+// Never echo a rejected credential, or treat a blank setting as opt-out.
+export function resolveHubToken(token?: string): string | undefined {
+  if (token !== undefined && (typeof token !== "string" || !/^[!-~]{8,256}$/.test(token))) {
+    throw new Error("hub.token must contain 8–256 printable ASCII characters without spaces");
+  }
+  return token;
+}
+
+// Unlike standalone mode, a hub must not fall back to another address.
+export function hubBinds(bind?: string, detect = detectTailscaleIps): string[] {
+  const target = resolveHubBind(bind);
+  if (target === undefined) return [...DEFAULT_BINDS];
+  if (target !== "tailscale") return [target];
+  const addresses = Object.values(detect());
+  if (!addresses.length) {
+    throw new Error("no Tailscale address on tailscale0; start Tailscale or use --web-bind 127.0.0.1 for a local-only hub");
+  }
+  return addresses;
+}
+
+export class HubServer {
+  readonly dashboard = true;
+  readonly key: string; // Browser only. Never inherit a standalone token.
+  readonly urls: string[];
+  private readonly pairs = new Map<string, Buffer>();
+  private readonly peers = new Map<string, Peer>();
+  private readonly sockets = new Set<import("node:net").Socket>();
+  private readonly listeners: (http.Server | tls.Server)[] = [];
+  private readonly binds: string[];
+  private readonly port: number;
+  private listing?: Promise<unknown>;
+  isRunning = false;
+
+  constructor(readonly path: string, opts: ServerOptions = {}, pairs: string[] = []) {
+    this.key = resolveHubToken(opts.token) ?? newKey();
+    this.port = opts.port ?? DEFAULT_PORT;
+    this.binds = hubBinds(opts.bind);
+    this.urls = this.binds.map(b => `http://${urlHost(b)}:${this.port}/`);
+    for (const key of pairs) this.pair(key);
+  }
+
+  pair(key = newKey()): string {
+    if (key === this.key) throw new Error("hub.token must differ from agent pairing keys");
+    if (this.pairs.size >= 64) throw new Error("too many pairings; restart the hub");
+    this.pairs.set(identity(key), Buffer.from(key));
+    return key;
+  }
+
+  private async listen(server: http.Server | tls.Server, address?: string): Promise<void> {
+    server.maxConnections = 100;
+    server.on("connection", socket => {
+      this.sockets.add(socket);
+      socket.on("error", () => socket.destroy());
+      socket.once("close", () => this.sockets.delete(socket));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      const ready = () => {
+        server.off("error", reject);
+        this.listeners.push(server);
+        resolve();
+      };
+      if (address) server.listen(this.port, address, ready);
+      else server.listen(this.path, ready);
+    });
+  }
+
+  async start(): Promise<void> {
+    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    if (hubPresent(this.path)) throw new Error(`hub socket already exists: ${this.path} (check for a running hub)`);
+    const ids = new WeakMap<tls.TLSSocket, string>();
+    const local = tls.createServer({
+      ...transport, handshakeTimeout: 5000,
+      pskCallback: (socket, id) => {
+        if (this.peers.has(id)) return null;
+        ids.set(socket, id);
+        return this.pairs.get(id) ?? null;
+      },
+    }, socket => {
+      const id = ids.get(socket);
+      if (!this.isRunning || !id || socket.getCipher().name !== cipher || socket.alpnProtocol !== "h2" || this.peers.has(id)) {
+        return socket.destroy();
+      }
+      // No DNS or dial: use only this established, authenticated connection.
+      const channel = h2.connect("https://localhost", {
+        createConnection: () => socket, settings: { enablePush: false },
+      });
+      const peer = { id: randomUUID(), channel, token: channelToken(socket) };
+      this.peers.set(id, peer);
+      channel.on("error", () => channel.destroy());
+      channel.once("close", () => this.peers.delete(id));
+    });
+    try {
+      for (const address of this.binds) {
+        const listener = http.createServer((req, res) => {
+          res.on("error", () => res.destroy());
+          this.serve(req, res).catch(() => fail(res, 502));
+        });
+        await this.listen(listener, address);
+      }
+      await this.listen(local);
+      chmodSync(this.path, 0o600);
+      this.isRunning = true;
+    } catch (err) {
+      await this.stop();
+      throw err;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.isRunning = false;
+    for (const peer of this.peers.values()) peer.channel.destroy();
+    for (const socket of this.sockets) socket.destroy();
+    await Promise.all(this.listeners.splice(0).map(s => new Promise<void>(resolve => s.close(() => resolve()))));
+  }
+
+  private authorized(header?: string): boolean {
+    if (!header) return false;
+    const actual = Buffer.from(header);
+    const expected = Buffer.from(header.startsWith("Basic ")
+      ? `Basic ${Buffer.from(`pi:${this.key}`).toString("base64")}` : `Bearer ${this.key}`);
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  }
+
+  private async serve(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("referrer-policy", "no-referrer");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("x-frame-options", "DENY");
+    res.setHeader("cross-origin-resource-policy", "same-origin");
+    // Check BEFORE dispatch, including HTML, HEAD, unknown paths and loopback.
+    if (!this.authorized(req.headers.authorization)) {
+      res.setHeader("www-authenticate", 'Basic realm="pi-remote hub"');
+      return fail(res, 401);
+    }
+    // Basic credentials are ambient in browsers. Require non-simple writes
+    // and never grant CORS, even to other services on the same machine.
+    const site = req.headers["sec-fetch-site"];
+    if ((site && site !== "none" && site !== "same-origin") ||
+        (req.method === "POST" && req.headers["content-type"] !== "application/json")) return fail(res, 403);
+    const [path, query] = (req.url ?? "").split("?", 2);
+    if (path === "/api/sessions" && req.method === "GET") {
+      this.listing ??= Promise.all([...this.peers.values()].map(summary)).then(rows => rows.filter(Boolean))
+        .finally(() => { this.listing = undefined; });
+      const sessions = await this.listing;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ sessions }));
+      return;
+    }
+    const match = /^\/s\/([a-f0-9-]{36})\/(?:api\/([a-z]+))?$/.exec(path);
+    const peer = match && [...this.peers.values()].find(p => p.id === match[1]);
+    const op = match?.[2];
+    if ((path === "/" || (peer && !op)) && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(req.method === "HEAD" ? undefined : loadHtml().replace("<body>", "<body data-hub>"));
+      return;
+    }
+    if (!op || !peer || !routes.has(`${req.method} ${op}`)) return fail(res, 404);
+
+    // Construct an operation from scratch. No raw URLs, Authorization, Host,
+    // cookies, redirects, response headers or arbitrary methods cross the link.
+    const param = op === "history" ? "cursor" : op === "stream" ? "name" : null;
+    const value = param && new URLSearchParams(query).get(param);
+    const target = `/api/${op}` + (value ? `?${param}=${encodeURIComponent(value)}` : "");
+    const view = req.headers["x-pi-remote-view"];
+    let body: string | undefined;
+    if (req.method === "POST") {
+      try { body = await readBody(req); } catch { return fail(res, 400); }
+    }
+    if (res.destroyed) return;
+    const stream = peer.channel.request({
+      ":method": req.method, ":path": target, authorization: `Bearer ${peer.token}`,
+      ...(typeof view === "string" ? { "x-pi-remote-view": view } : {}),
+    });
+    res.once("close", () => stream.close());
+    stream.on("error", () => fail(res, 502));
+    stream.once("close", () => { if (!res.writableEnded) fail(res, 502); });
+    stream.once("response", headers => {
+      const status = headers[":status"] ?? 502;
+      if (status < 200 || (status >= 300 && status < 400)) return stream.destroy();
+      const sse = status === 200 && op === "stream" && req.method === "GET";
+      res.writeHead(status, { "content-type": sse ? "text/event-stream" : "application/json" });
+      stream.pipe(res);
+    });
+    stream.end(body);
+  }
+}

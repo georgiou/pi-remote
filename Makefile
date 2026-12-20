@@ -17,8 +17,9 @@ TMUX_S ?= piremote
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-zA-Z0-9_-]+):.*## /\1 — /'
 
-test: ## Server and web regression tests (fake bridge, real HTTP; no LLM)
+test: ## Server, hub and web tests (fake bridge, real sockets; no LLM)
 	npx jiti test/smoke.ts
+	npx jiti test/hub.ts
 	npx jiti test/repro-midstream-connect.ts
 
 check: ## Syntax-check the web JS (extract <script> from index.html + node --check)

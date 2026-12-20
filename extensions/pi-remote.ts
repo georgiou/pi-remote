@@ -1,37 +1,50 @@
 /**
  * pi-remote — live web view and control for the current pi session.
  * /web starts the server; /web status prints the URLs with their token.
- * Global config: <agent-dir>/extensions/pi-remote.json (port, bind, token).
+ * Global config: <agent-dir>/extensions/pi-remote.json (port, bind, token, hub.{bind,port,token}).
  * Trusted project config: <cwd>/.pi/pi-remote.json (port only).
  */
 import { join } from "node:path";
+import { homedir } from "node:os";
+import { HubLink, HubServer, hubPresent, resolveHubBind, resolveHubToken } from "./hub.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile,
+  DEFAULT_BINDS, DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile,
   sanitizeMessage, urlHost, type Bridge, type ServerInfo, type ServerOptions,
 } from "./server.ts";
 
+const globalConfigPath = () => join(getAgentDir(), "extensions", "pi-remote.json");
+
 function configPaths(ctx: ExtensionContext) {
   return {
-    global: join(getAgentDir(), "extensions", "pi-remote.json"),
+    global: globalConfigPath(),
     project: ctx.isProjectTrusted() ? join(ctx.cwd, CONFIG_DIR_NAME, "pi-remote.json") : undefined,
   };
 }
+
+function hubPath(): string {
+  const home = join(homedir(), CONFIG_DIR_NAME);
+  // An isolated --agent-dir must not accidentally find the user's live hub.
+  const root = getAgentDir() === join(home, "agent") ? home : getAgentDir();
+  return join(root, "remote", "hub.sock");
+}
+
+type Service = RemoteServer | HubServer;
 
 // /reload clears pi's module cache. Share only a detached listener between
 // shutdown and the matching replacement, never a pi API or session context.
 const handoffKey = Symbol.for(`pi-remote:handoff:${__filename}`);
 interface Handoff {
-  server: RemoteServer;
+  server: Service;
   reason: string;
   timer: NodeJS.Timeout;
 }
 const host = globalThis as typeof globalThis & { [handoffKey]?: Handoff };
 
-function handOff(server: RemoteServer, reason: string): void {
-  server.detach();
+function handOff(server: Service, reason: string): void {
+  if (!("dashboard" in server)) server.detach();
   // The extension may have been removed, or the replacement may fail to load.
   const timer = setTimeout(() => {
     if (host[handoffKey]?.server === server) delete host[handoffKey];
@@ -41,7 +54,7 @@ function handOff(server: RemoteServer, reason: string): void {
   host[handoffKey] = { server, reason, timer };
 }
 
-function takeServer(reason: string): RemoteServer | undefined {
+function takeServer(reason: string): Service | undefined {
   const pending = host[handoffKey];
   if (!pending || pending.reason !== reason) return;
   delete host[handoffKey];
@@ -57,8 +70,10 @@ function note(ctx: ExtensionContext, msg: string, level: "info" | "warning" | "e
   }
 }
 
-function announce(ctx: ExtensionContext, info: ServerInfo): void {
-  note(ctx, `pi-remote started — :${info.port} (URL: /web status)`);
+function announce(ctx: ExtensionContext, server: Service): void {
+  if ("dashboard" in server) return note(ctx, `pi-remote hub — ${server.urls.join(" ")} (login: /web status · add an agent: /web pair)`);
+  if (server.hub) return note(ctx, `pi-remote: ${server.hub.connected ? "connected" : "reconnecting"} to hub — ${server.hub.path}`);
+  note(ctx, `pi-remote started — :${server.info.port} (URL: /web status)`);
 }
 
 function displayUrls(info: ServerInfo) {
@@ -74,7 +89,11 @@ function displayUrls(info: ServerInfo) {
 }
 
 export default function (pi: ExtensionAPI) {
-  let server: RemoteServer | undefined;
+  let server: Service | undefined;
+  pi.registerFlag("web-hub-server", {
+    description: "pi-remote: run an authenticated dashboard on loopback by default (agents use Unix sockets)",
+    type: "boolean", default: false,
+  });
   pi.registerFlag("web", {
     description: "pi-remote: start the web view on session start",
     type: "boolean",
@@ -83,15 +102,40 @@ export default function (pi: ExtensionAPI) {
   // Leave these unset so bare --web respects config before server defaults.
   pi.registerFlag("web-port", { description: "pi-remote: port (default 4173)", type: "string" });
   pi.registerFlag("web-bind", {
-    description: "pi-remote: bind address (IPv4, IPv6 or tailscale; default: loopback v4+v6)",
+    description: "pi-remote: bind address (IPv4, IPv6 or tailscale; default: loopback)",
     type: "string",
   });
 
   function overrides(): ServerOptions {
-    if (pi.getFlag("web") !== true) return {};
+    if (pi.getFlag("web") !== true && pi.getFlag("web-hub-server") !== true) return {};
     const port = normalizePort(pi.getFlag("web-port"));
     const bind = pi.getFlag("web-bind");
     return { port, bind: typeof bind === "string" && bind ? bind : undefined };
+  }
+
+  // The hub never reads a project file or inherits standalone exposure or credentials.
+  function hubSettings() {
+    const path = globalConfigPath();
+    const file = readConfigFile(path);
+    const error = file.error ?? file.hubError;
+    if (error) throw new Error(`${path}: ${error}`);
+    const cfg = file.value.hub;
+    const flags = overrides();
+    // A hub-only launcher can supply the key without putting it in a shared home.
+    const envToken = process.env.PI_REMOTE_HUB_TOKEN;
+    const token = resolveHubToken(envToken ?? cfg?.token);
+    if (token !== undefined && token === file.value.token) {
+      throw new Error("hub.token must differ from the standalone token");
+    }
+    return {
+      token,
+      tokenSource: envToken !== undefined ? "environment" : token ? "global" : "default",
+      bind: resolveHubBind(flags.bind ?? cfg?.bind),
+      port: flags.port ?? cfg?.port ?? DEFAULT_PORT,
+      bindSource: flags.bind ? "flag" : cfg?.bind ? "global" : "default",
+      portSource: flags.port ? "flag" : cfg?.port ? "global" : "default",
+      global: `${path} — ${file.missing ? "missing" : "read"}`,
+    };
   }
 
   // Only a command gets ctx.newSession/fork. Request a fresh command context
@@ -124,24 +168,51 @@ export default function (pi: ExtensionAPI) {
   }
   const bridge = (ctx: ExtensionContext): Bridge => ({ pi, ctx, getSupportedThinkingLevels, switchSession });
 
-  async function start(ctx: ExtensionContext, bind?: string): Promise<void> {
-    const cfg = loadConfig(configPaths(ctx));
-    const flags = overrides();
-    // Validate options before stopping a working listener.
-    const next = new RemoteServer(bridge(ctx), {
-      port: flags.port ?? cfg.port,
-      bind: bind ?? flags.bind ?? cfg.bind,
-      token: cfg.token,
-    });
+  async function start(ctx: ExtensionContext, standalone = false, bind?: string): Promise<void> {
+    const path = hubPath();
+    if (pi.getFlag("web-hub-server") === true || (server && "dashboard" in server)) {
+      if (standalone || pi.getFlag("web") === true) throw new Error("run the hub in a dedicated pi instance without --web");
+      const pairs = process.env.PI_REMOTE_HUB_PAIRS?.split(/[,\s]+/).filter(Boolean);
+      const { bind, port, token } = hubSettings();
+      const next = new HubServer(path, { bind, port, token }, pairs);
+      await server?.stop();
+      await next.start();
+      server = next;
+      return announce(ctx, next);
+    }
+    let next: RemoteServer;
+    if (!standalone && (hubPresent(path) || process.env.PI_REMOTE_HUB_PAIR)) {
+      let key = process.env.PI_REMOTE_HUB_PAIR;
+      if (!key && ctx.hasUI) {
+        try {
+          key = (await ctx.ui.input("Share this session with the hub? Enter an agent key from /web pair in the hub (not the browser key)"))?.trim();
+        } catch { /* no interactive UI */ }
+      }
+      if (!key) throw new Error("hub detected; pair in the terminal or use /web standalone");
+      next = new RemoteServer(bridge(ctx), {}, new HubLink(path, key));
+    } else {
+      const cfg = loadConfig(configPaths(ctx));
+      const flags = overrides();
+      next = new RemoteServer(bridge(ctx), {
+        port: flags.port ?? cfg.port,
+        bind: bind ?? flags.bind ?? cfg.bind,
+        token: cfg.token,
+      });
+    }
     await server?.stop();
-    const info = await next.start();
+    await next.start();
     server = next;
     attach(bridge(ctx), next);
-    announce(ctx, info);
+    announce(ctx, next);
   }
 
   function showStatus(ctx: ExtensionContext): void {
     if (!server?.isRunning) return note(ctx, "pi-remote: not running", "warning");
+    if ("dashboard" in server) return note(ctx, `pi-remote hub: ${server.urls.join(" ")}\nUsername: pi\nNetwork key: ${server.key}`);
+    if (server.hub) {
+      server.forward({ type: "web_status", text: "Connected via pi-remote hub", urls: [] });
+      return announce(ctx, server);
+    }
     const info = server.info;
     const text = `pi-remote: running — ${info.binds.join(" + ")} :${info.port}`;
     const urls = displayUrls(info);
@@ -153,30 +224,45 @@ export default function (pi: ExtensionAPI) {
   }
 
   function showConfig(ctx: ExtensionContext): void {
+    if ((server && "dashboard" in server) || pi.getFlag("web-hub-server") === true) {
+      const cfg = hubSettings();
+      const active = server?.isRunning && "dashboard" in server ? server.urls.join(" ") : "not running";
+      return note(ctx, [
+        `pi-remote hub: ${active}`,
+        `  hub.bind: ${cfg.bind ?? DEFAULT_BINDS.join(" + ")}  [${cfg.bindSource}]`,
+        `  hub.port: ${cfg.port}  [${cfg.portSource}]`,
+        `  global:   ${cfg.global}`,
+        `  socket:   ${hubPath()}`,
+        `  hub.token: ${cfg.token ? "fixed" : "random per start"}  [${cfg.tokenSource}] (required; value not shown)`,
+      ].join("\n"));
+    }
+    const lines = ["pi-remote config:"];
+    if (server?.isRunning) {
+      if (server.hub) return announce(ctx, server);
+      lines.push(`  server:  running — ${server.info.binds.join(" + ")} :${server.info.port}`);
+    }
     const paths = configPaths(ctx);
     const g = readConfigFile(paths.global);
     const p = paths.project ? readConfigFile(paths.project) : undefined;
     const flags = overrides();
     const port = flags.port ?? p?.value.port ?? g.value.port ?? DEFAULT_PORT;
     const portSource = flags.port ? "flag" : p?.value.port ? "project" : g.value.port ? "global" : "default";
-    const bind = flags.bind ?? g.value.bind ?? "127.0.0.1 + ::1";
+    const bind = flags.bind ?? g.value.bind ?? DEFAULT_BINDS.join(" + ");
     const bindSource = flags.bind ? "flag" : g.value.bind ? "global" : "default";
     const status = (file: typeof g) => file.missing ? "missing" : file.error ? `parse error: ${file.error}` : "read";
-    const lines = ["pi-remote config:"];
-    if (server?.isRunning) lines.push(`  server:  running — ${server.info.binds.join(" + ")} :${server.info.port}`);
     lines.push(
       `  port:    ${port}  [${portSource}]`,
       `  bind:    ${bind}  [${bindSource}]`,
       `  token:   ${g.value.token ? "fixed [global]" : "random per start [default]"} (value not shown)`,
       "  files:",
       `    global:   ${paths.global} — ${status(g)}`,
-      p ? `    project:  ${paths.project} — ${status(p)} (port only; bind and token ignored)`
+      p ? `    project:  ${paths.project} — ${status(p)} (standalone port only; bind, token and hub ignored)`
         : "    project:  <cwd>/.pi/pi-remote.json — skipped (project not trusted)",
     );
     note(ctx, lines.join("\n"));
   }
 
-  const usage = "/web [start|stop|restart|status|url|config|bind <addr>]";
+  const usage = "/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair]";
   async function command(args: string, ctx: ExtensionContext): Promise<void> {
     const [cmd, ...rest] = args.trim().split(/\s+/);
     switch (cmd.toLowerCase()) {
@@ -184,6 +270,11 @@ export default function (pi: ExtensionAPI) {
       case "start":
         if (server?.isRunning) return showStatus(ctx);
         return start(ctx);
+      case "standalone":
+        return start(ctx, true);
+      case "pair":
+        if (!server?.isRunning || !("dashboard" in server)) return note(ctx, "Run /web pair in the hub terminal.", "warning");
+        return note(ctx, `Agent pairing key (one agent only): ${server.pair()}`);
       case "stop":
         if (!server?.isRunning) return note(ctx, "pi-remote: not running", "warning");
         await server.stop();
@@ -198,7 +289,7 @@ export default function (pi: ExtensionAPI) {
         return showConfig(ctx);
       case "bind":
         if (rest.length !== 1) return note(ctx, "usage: /web bind <IPv4 | IPv6 | tailscale>", "warning");
-        return start(ctx, rest[0]);
+        return start(ctx, true, rest[0]);
       default:
         note(ctx, `usage: ${usage}`, "warning");
     }
@@ -226,10 +317,12 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (event, ctx) => {
     server = takeServer(event.reason);
     if (server) {
-      attach(bridge(ctx), server);
-      server.refresh(event.reason);
-      announce(ctx, server.info);
-    } else if (event.reason === "startup" && pi.getFlag("web") === true) {
+      if (!("dashboard" in server)) {
+        attach(bridge(ctx), server);
+        server.refresh(event.reason);
+      }
+      announce(ctx, server);
+    } else if (event.reason === "startup" && (pi.getFlag("web") === true || pi.getFlag("web-hub-server") === true)) {
       // --web is a launch option. A stopped server stays off across switches.
       return run("start", ctx);
     }

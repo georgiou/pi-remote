@@ -504,6 +504,17 @@ async function main() {
   assert.deepEqual(loadConfig({}), {});
   assert.deepEqual(loadConfig({ global: join(tmp, "missing.json") }), {});
 
+  // Hub settings are global only, and do not override the standalone token.
+  writeFileSync(globalCfg, JSON.stringify({ port: 4444, token: "standalone", hub: { bind: "::1", port: "4666", token: "hub-token" } }));
+  writeFileSync(projectCfg, JSON.stringify({ port: 4555, hub: { bind: "tailscale", port: 4777, token: "ignored-token" } }));
+  assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
+    port: 4555, token: "standalone", hub: { bind: "::1", port: 4666, token: "hub-token" },
+  });
+  assert.deepEqual(loadConfig({ project: projectCfg }), { port: 4555 });
+  writeFileSync(globalCfg, JSON.stringify({ port: 4444, hub: null }));
+  assert.deepEqual(loadConfig({ global: globalCfg }), { port: 4444 });
+  assert.match(readConfigFile(globalCfg).hubError!, /hub must be an object/);
+
   // --- unit: readConfigFile (missing / valid / malformed)
   const missing = readConfigFile(join(tmp, "nope.json"));
   assert.deepEqual(missing, { value: {}, missing: true });
