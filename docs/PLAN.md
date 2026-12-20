@@ -6,7 +6,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Unreleased
+## Current status: v0.4.0, pi 1.10.0
 
 - ✅ Optional fixed dashboard key: hub-only `PI_REMOTE_HUB_TOKEN` overrides global `hub.token`. Random per start when omitted. No project or standalone fallback. `/web config` redacts the value.
 - ✅ Global `hub.bind` and `hub.port` with per-setting CLI overrides and `/web config` provenance. The hub ignores project and standalone settings. Both modes default to loopback (`127.0.0.1` + `::1`) on port 4173. Tailscale is opt-in; the hub refuses startup if explicitly set to `tailscale` but no Tailscale address is available.
