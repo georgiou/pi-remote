@@ -31,7 +31,14 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 syst
 #btn-rename { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; background: transparent; border-color: transparent; }
 #btn-rename::after { content: "✎"; color: var(--accent); }
 #cwd { flex: 1 1 60px; min-width: 0; }
-#btn-new { padding: 7px 10px; font-size: 12px; color: var(--accent); }
+#more { position: relative; }
+#more summary { cursor: pointer; list-style: none; font-size: 22px; text-align: center; width: 40px; line-height: 40px; border-radius: 9px; }
+#more summary::-webkit-details-marker { display: none; }
+#more[open] summary, #more summary:hover { background: var(--bg); }
+#more-actions { position: absolute; top: calc(100% + 5px); right: 0; z-index: 9; padding: 5px; width: 200px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 32px #0006; }
+#more-actions button { width: 100%; text-align: left; background: transparent; border: none; min-height: 42px; font-size: 14px; }
+#more-actions button:hover:not(:disabled) { background: var(--bg); }
+#more-actions #btn-stop { color: var(--err); border-top: 1px solid var(--border); border-radius: 0; }
 #btn-model { display: flex; align-items: center; gap: 8px; max-width: 100%; flex: none; padding: 7px 10px; font: 12px/1.5 var(--mono); color: var(--accent); }
 #btn-model::after { content: "▾"; }
 #btn-model:disabled { opacity: .75; }
@@ -100,10 +107,14 @@ pre.code { background: #0a0d12; border: 1px solid var(--border); border-radius: 
 code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-family: var(--mono); font-size: .92em; }
 .streaming-cursor::after { content: "▍"; animation: pulse 1s infinite; color: var(--accent); }
 #composer { position: relative; flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
-#composer .row { max-width: 900px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+#composer .row { max-width: 900px; margin: 0 auto; display: flex; align-items: flex-end; background: var(--bg); border: 1px solid var(--border); border-radius: 24px; padding: 5px; }
+#composer .row:focus-within { border-color: var(--accent); }
+#btn-send { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+#btn-send svg { width: 22px; height: 22px; }
+#btn-send:not(.abort) rect, #btn-send.abort path { display: none; }
+#btn-send.abort { background: var(--text); border-color: var(--text); }
 #btn-restore { margin: 0 0 8px max(0px, 50% - 450px); color: var(--accent); }
-#input { flex: 1; resize: none; min-height: 38px; max-height: 200px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font: inherit; }
-#input:focus { outline: none; border-color: var(--accent); }
+#input { flex: 1; min-width: 0; resize: none; min-height: 40px; max-height: 200px; background: transparent; color: var(--text); border: none; outline: none; padding: 9px 12px; font: inherit; line-height: 22px; }
 #input:disabled { opacity: .5; }
 button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
 button:hover:not(:disabled) { border-color: var(--accent); }
@@ -115,13 +126,11 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   body[data-hub] #header .title { display: none; }
   #context { order: 1; flex: 1 1 100%; }
   dialog select, dialog input { font-size: 16px; }
-  #composer .row { flex-wrap: wrap; }
-  #input { flex: 1 1 100%; }
-  #composer .row button { flex: 1 1 auto; }
+  #input { font-size: 16px; }
+  #composer { padding: 8px; }
 }
 @media (max-width: 360px) {
   #header { column-gap: 5px; padding-inline: 8px; }
-  #btn-stop { font-size: 12px; padding-inline: 6px; }
   #connection { font-size: 11px; }
 }
 #toast { position: absolute; bottom: calc(100% + 8px); left: 50%; width: max-content; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
@@ -152,7 +161,6 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
     <div id="session-tools">
       <button id="btn-rename" aria-label="Rename session" aria-describedby="meta" aria-haspopup="dialog" title="Rename session" disabled><span id="meta">Untitled session</span></button>
       <span id="cwd"></span>
-      <button id="btn-new" aria-haspopup="dialog" disabled>+ New session</button>
     </div>
   </div>
   <span style="flex:1"></span>
@@ -160,7 +168,16 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
     <summary id="client-count" aria-live="polite" title="Connected clients"></summary>
     <div id="client-list"></div>
   </details>
-  <button id="btn-stop" class="danger" title="Stop the web server (you will be disconnected)">stop server</button>
+  <details id="more">
+    <summary aria-label="More actions" title="More actions">⋯</summary>
+    <div id="more-actions">
+      <button id="btn-queue" hidden title="Queue after this run (Ctrl+Enter)">Send follow-up</button>
+      <button id="btn-abort" hidden title="Stop generation (Esc)">Stop generation</button>
+      <button id="btn-new" aria-haspopup="dialog" disabled>New session</button>
+      <button id="btn-fork" aria-haspopup="dialog" disabled>Fork session</button>
+      <button id="btn-stop" class="danger" disabled>Stop server</button>
+    </div>
+  </details>
 </header>
 <div id="transcript"><button id="btn-older" hidden>Load older messages</button></div>
 <div id="composer">
@@ -168,10 +185,10 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   <div id="cmd-list" hidden></div>
   <button id="btn-restore" hidden>Restore draft from this session</button>
   <div class="row">
-    <textarea id="input" placeholder="Send a message or /command… (Enter to send, Shift+Enter for newline, Tab to complete)"></textarea>
-    <button id="btn-send" class="primary">Send</button>
-    <button id="btn-queue" title="Queue until the agent finishes">Follow-up</button>
-    <button id="btn-abort" title="Abort the current run">Stop</button>
+    <textarea id="input" rows="1" aria-label="Message" placeholder="Send a message or /command…" title="Enter to send, Shift+Enter for newline, Ctrl+Enter for follow-up, Esc to stop"></textarea>
+    <button id="btn-send" class="primary" aria-label="Send" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>
+    </button>
   </div>
 </div>
 <dialog id="session-dialog" aria-labelledby="session-title" aria-describedby="session-hint">
@@ -273,17 +290,26 @@ function toast(msg, ms = 3500) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), ms);
 }
+const more = $("more");
+let aborting = false;
 function updateControls() {
   const ready = connected && !stopped && !stopping;
   $("status-dot").classList.toggle("busy", ready && busy);
   inputEl.disabled = !ready;
-  btnSend.disabled = !ready || sending;
-  btnQueue.disabled = !ready || sending || !busy;
-  btnAbort.disabled = !ready || !busy;
+  const draft = !!inputEl.value.trim();
+  const stop = busy && !draft;
+  btnSend.classList.toggle("abort", stop);
+  btnSend.ariaLabel = stop ? "Stop generation" : busy ? "Steer" : "Send";
+  btnSend.title = btnSend.ariaLabel + (stop ? " (Esc)" : " (Enter)");
+  btnQueue.hidden = btnAbort.hidden = !busy;
+  btnQueue.disabled = !ready || sending || !busy || !draft;
+  btnAbort.disabled = !ready || !busy || aborting;
+  btnSend.disabled = stop ? btnAbort.disabled : !ready || sending || !draft;
+  if (!ready) more.open = false;
   btnStop.disabled = !ready;
   btnModel.disabled = !ready || busy || sending;
   btnRename.disabled = !ready || !sessionControls || sending;
-  btnNew.disabled = btnRename.disabled || busy;
+  $("btn-fork").disabled = btnNew.disabled = btnRename.disabled || busy;
   transcript.classList.toggle("locked", btnNew.disabled);
   btnOlder.disabled = !ready || !!historyRequest;
   $("btn-restore").hidden = !ready || sending || !!inputEl.value || !savedDrafts.has(metaState.sessionId);
@@ -298,7 +324,7 @@ function setBusy(b) {
     closePicker();
     toast("Pi started working. Change the model when idle.");
   }
-  btnSend.textContent = busy ? "Steer" : "Send";
+  inputEl.placeholder = busy ? "Steer the agent…" : "Send a message or /command…";
   updateControls();
 }
 function setConnection(status) {
@@ -457,6 +483,18 @@ async function confirmSession() {
 }
 btnRename.addEventListener("click", () => openSessionDialog("rename"));
 btnNew.addEventListener("click", () => openSessionDialog("new"));
+$("btn-fork").addEventListener("click", () => openSessionDialog("fork"));
+$("more-actions").addEventListener("click", () => { more.open = false; });
+document.addEventListener("click", e => { if (!more.contains(e.target)) more.open = false; });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open) return;
+  if (more.open) {
+    more.open = false;
+    more.querySelector("summary").focus();
+  } else if ($("clients").open) $("clients").open = false;
+  else if (!$("cmd-list").hidden) hideCmdList();
+  else if (busy) abortRun();
+});
 forkSelect.addEventListener("change", showForkPreview);
 nameInput.addEventListener("input", () => {
   const name = nameInput.value.trim();
@@ -1390,10 +1428,16 @@ async function sendInput(mode) {
   }
 }
 
-btnSend.addEventListener("click", () => sendInput(busy ? "steer" : "send"));
-btnQueue.addEventListener("click", () => sendInput("followUp"));
-btnAbort.addEventListener("click", async () => {
+btnSend.addEventListener("click", () => {
+  if (btnSend.disabled) return;
+  return busy && !inputEl.value.trim() ? abortRun() : sendInput(busy ? "steer" : "send");
+});
+btnQueue.addEventListener("click", () => { if (!btnQueue.disabled) return sendInput("followUp"); });
+btnAbort.addEventListener("click", abortRun);
+async function abortRun() {
   if (btnAbort.disabled) return;
+  aborting = true;
+  updateControls();
   const { viewId } = metaState;
   try {
     const r = await postToView("/api/abort");
@@ -1404,8 +1448,11 @@ btnAbort.addEventListener("click", async () => {
     else toast(r.ok ? "abort requested" : `Abort failed: HTTP ${r.status}`);
   } catch {
     toast("abort failed");
+  } finally {
+    aborting = false;
+    updateControls();
   }
-});
+}
 btnStop.addEventListener("click", async () => {
   if (btnStop.disabled) return;
   stopping = true;
@@ -1446,7 +1493,7 @@ inputEl.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    sendInput(busy ? "steer" : "send");
+    return sendInput(busy ? (e.ctrlKey || e.metaKey ? "followUp" : "steer") : "send");
   }
 });
 inputEl.addEventListener("input", inputChanged);
@@ -1503,7 +1550,7 @@ if (hub && !prefix) {
   listSessions();
 } else if (hub) {
   $("sessions-link").hidden = false;
-  btnStop.textContent = "disconnect";
+  btnStop.textContent = "Disconnect";
   btnStop.title = "Disconnect just this agent from the hub";
   connect();
 } else if (token) connect();

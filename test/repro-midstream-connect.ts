@@ -265,7 +265,7 @@ class SSEClient {
 function makeClient(token: string, base: string, html: string, name = "") {
   const byId: Record<string, FakeEl> = {};
   for (const id of [
-    "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop",
+    "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
     "clients", "client-count", "client-list", "btn-older",
     "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",
@@ -277,6 +277,7 @@ function makeClient(token: string, base: string, html: string, name = "") {
   }
   const sandbox: any = {
     document: {
+      addEventListener: (event: string, fn: Function) => { sandbox[event] = fn; },
       getElementById: (id: string) => byId[id],
       createElement: () => new FakeEl(),
       createDocumentFragment: () => new FakeEl(),
@@ -404,11 +405,18 @@ async function checkComposer(c: ReturnType<typeof makeClient>, view: string) {
   finish(new Response("{}", { status: 202 }));
   await sent;
   assert.equal(input.value, "next draft", "late response cannot erase edits");
-  const queued = byId["btn-queue"].listeners.click();
+  const queued = input.listeners.keydown({ key: "Enter", ctrlKey: true, preventDefault() {} });
+  assert.equal(JSON.parse(posts.at(-1).body).mode, "followUp");
   finish(new Response("{}", { status: 202 }));
   await queued;
   assert.equal(input.value, "", "unchanged draft clears on success");
+  assert.equal((byId["btn-send"] as any).ariaLabel, "Stop generation");
+  const stop = byId["btn-send"].listeners.click();
+  assert.ok(byId["btn-abort"].disabled);
+  finish(new Response("{}"));
+  await stop;
   type("not sent");
+  assert.equal((byId["btn-send"] as any).ariaLabel, "Steer");
   const stale = byId["btn-send"].listeners.click();
   finish(new Response("{}", { status: 412 }));
   await stale;
