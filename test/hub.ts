@@ -1,6 +1,8 @@
 /** Real HTTP, Unix sockets, pairing and extension lifecycle; no real pi settings or model. */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -77,6 +79,14 @@ async function until(check: () => Promise<boolean>, max = 1500) {
 async function background() {
   delete process.env.PI_REMOTE_HUB_TOKEN;
   delete process.env.PI_REMOTE_HUB_PAIRS;
+  // Reproduce macOS-style path aliases without needing a Mac.
+  const alias = join(dir, "alias");
+  symlinkSync(join(__dirname, "../extensions"), alias);
+  const worker = fork(join(alias, "hub-worker.ts"), [], { env: {}, execArgv: [], silent: true });
+  try {
+    const [hello] = await once(worker, "message", { signal: AbortSignal.timeout(5000) });
+    assert.deepEqual(hello, { ready: true });
+  } finally { if (worker.connected) worker.disconnect(); }
   const owner = agent("owner"), other = agent("other");
   const admin = process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
   const configure = (autoStart?: unknown, hubPort = port) => writeFileSync(settings, JSON.stringify({

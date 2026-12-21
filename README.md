@@ -130,6 +130,8 @@ pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detecte
 
 Use one Git, local or copy installation on Unix with Node 22.19+. You don't need a second pi session, tmux or a service manager.
 
+If pi uses a bundled executable or a different Node than your shell, check `node -v` and launch with `PI_REMOTE_NODE="$(command -v node)" pi`. This selects a trusted absolute Node path for the background worker only. Node cannot run the TypeScript worker directly from inside `node_modules`; use the Git install above.
+
 1. Run `/web` in the first session. Choose **Start a background hub and connect**. The hub starts in its own Node process and pairs this agent automatically. **Start standalone** shares only this session. **Cancel** or Esc changes nothing.
 2. In the launching terminal, run `/web hub status`. **Save the management key privately before quitting pi.** Open a displayed address and sign in as **`pi`** with the **network key** as the password. Every hub route requires authentication, including on localhost. Anyone with the network key controls all paired agents. Browsers may cache HTTP Basic credentials.
 3. Run `/web hub pair` in the launching terminal. In another agent run `/web` and paste the **agent pairing key** into the prompt. Generate a separate pairing key for each agent. Select a connected session on the dashboard to open it.

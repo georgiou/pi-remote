@@ -1,6 +1,6 @@
 /** Launch and administer an independent Node hub. No pi runtime in the child. */
 import { fork } from "node:child_process";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { connect } from "node:tls";
 import { CONTROL_PROTOCOL, hubPresent, newKey, transport, type HubAction } from "./hub.ts";
 import type { RemoteServer, ServerOptions } from "./server.ts";
@@ -19,26 +19,36 @@ export async function launchHub(
 ): Promise<{ admin: string; agent: RemoteServer }> {
   const admin = process.env.PI_REMOTE_HUB_ADMIN ?? newKey();
   let agent: RemoteServer | undefined;
+  // Packaged pi executables aren't necessarily general-purpose Node binaries.
+  const execPath = process.env.PI_REMOTE_NODE ?? process.execPath;
+  if (!isAbsolute(execPath)) throw new Error("PI_REMOTE_NODE must be an absolute path to Node 22.19+");
   const child = fork(join(__dirname, "hub-worker.ts"), {
+    execPath,
     cwd: __dirname, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
     // Never inherit pi's arguments, loader hooks, credentials or project env.
     execArgv: [], env: {},
   });
   try {
     const pair = await new Promise<string>((resolve, reject) => {
-      const failed = () => {
+      const failed = (reason: string) => {
         clearTimeout(timeout);
-        reject(new Error("could not start background hub (requires Node 22.19+ and a Git, local or copy install)"));
+        const runtime = execPath === process.execPath ? `${execPath} (${process.version})` : execPath;
+        reject(new Error(`background hub failed: ${runtime}: ${reason}; try PI_REMOTE_NODE="$(command -v node)" pi with Node 22.19+ and a Git or copy install`));
       };
-      const timeout = setTimeout(failed, 10_000);
-      child.on("error", failed);
-      child.once("exit", failed);
-      child.once("message", (reply: { pair?: string; error?: string }) => {
-        clearTimeout(timeout);
-        if (reply.pair) resolve(reply.pair);
-        else reject(new Error(reply.error ?? "background hub failed to start"));
+      const timeout = setTimeout(() => { child.kill(); failed("startup timed out"); }, 10_000);
+      child.on("error", (err: NodeJS.ErrnoException) => failed(err.code ?? "spawn error"));
+      child.once("exit", (code, signal) => failed(signal ?? `exit ${code}`));
+      // Wait for the Node worker before passing credentials over IPC.
+      child.once("message", (hello: { ready?: boolean }) => {
+        if (hello?.ready !== true) return failed("unexpected worker response");
+        child.send({ path, options, pairs, admin } satisfies Launch);
+        child.once("message", (reply: { pair?: string; error?: string }) => {
+          clearTimeout(timeout);
+          if (reply.pair) resolve(reply.pair);
+          else reject(new Error(reply.error ?? "background hub failed to start"));
+        });
       });
-      child.send({ path, options, pairs, admin } satisfies Launch);
+
     });
     agent = makeAgent(pair);
     await agent.start();

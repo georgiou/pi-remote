@@ -8,6 +8,8 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ Resolve symlinked background worker paths, allow an absolute `PI_REMOTE_NODE` override for packaged pi runtimes, and report worker startup failures with executable and exit details.
+
 - ✅ `/web`, `/web start` and `--web` ask by default when no hub exists. Global `hub.autoStart` also supports `always` and `never`. `/web standalone` bypasses discovery.
 - ✅ Background Node hub with automatic first-agent pairing, independent authenticated management (`/web hub start|status|pair|stop`), and no credentials written to disk. Verified with real pi TUIs: cancel, launch, reload, two agents, launcher exit and shutdown from a second terminal. Dedicated `--web-hub-server` remains available.
 
