@@ -6,7 +6,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Unreleased
+## Current status: v0.5.0, pi 1.10.0
 
 - ✅ Recheck `PATH` for Node on every background launch to pick up Homebrew upgrades while pi is running.
 - ✅ Resolve symlinked background worker paths, allow an absolute `PI_REMOTE_NODE` override for packaged pi runtimes, and report worker startup failures with executable and exit details.
