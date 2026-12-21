@@ -48,8 +48,8 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	$(MAKE) --no-print-directory install DEST="$$D/agent/extensions/pi-remote"; \
 	mkdir -p "$$D/.pi"; \
 	echo '{"port":$(PORT),"bind":"::1","token":"ignored-project-token"}' > "$$D/.pi/pi-remote.json"; \
-	echo '{"bind":"127.0.0.1","token":"$(TOKEN)"}' > "$$D/agent/extensions/pi-remote.json"; \
-	tmux new-session -d -s "$$S" -x 200 -y 50 -c "$$D" "pi --agent-dir '$$D/agent' --offline --approve --web"; \
+	echo '{"bind":"127.0.0.1","token":"$(TOKEN)","hub":{"autoStart":"never"}}' > "$$D/agent/extensions/pi-remote.json"; \
+	tmux new-session -d -s "$$S" -x 200 -y 50 -c "$$D" "env -u PI_REMOTE_HUB_PAIR pi --agent-dir '$$D/agent' --offline --approve --web"; \
 	sleep 4; \
 	if ! ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: nothing listening on :$(PORT)"; exit 1; fi; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(PORT)/api/state); \

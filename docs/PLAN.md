@@ -6,7 +6,12 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Current status: v0.4.0, pi 1.10.0
+## Unreleased
+
+- ✅ `/web`, `/web start` and `--web` ask by default when no hub exists. Global `hub.autoStart` also supports `always` and `never`. `/web standalone` bypasses discovery.
+- ✅ Background Node hub with automatic first-agent pairing, independent authenticated management (`/web hub start|status|pair|stop`), and no credentials written to disk. Verified with real pi TUIs: cancel, launch, reload, two agents, launcher exit and shutdown from a second terminal. Dedicated `--web-hub-server` remains available.
+
+## v0.4.0, pi 1.10.0
 
 - ✅ Optional fixed dashboard key: hub-only `PI_REMOTE_HUB_TOKEN` overrides global `hub.token`. Random per start when omitted. No project or standalone fallback. `/web config` redacts the value.
 - ✅ Global `hub.bind` and `hub.port` with per-setting CLI overrides and `/web config` provenance. The hub ignores project and standalone settings. Both modes default to loopback (`127.0.0.1` + `::1`) on port 4173. Tailscale is opt-in; the hub refuses startup if explicitly set to `tailscale` but no Tailscale address is available.
@@ -103,7 +108,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 ## Test strategy (summary — details in AGENTS.md #2)
 
 1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens). `test/repro-midstream-connect.ts` — same harness class but boots the **real web UI**: mid-stream connect / reconnect regression (in-flight message visibility).
-2. `npx jiti test/hub.ts` — Unix socket permissions, authenticated agent links, mandatory dashboard auth, route isolation, SSE and reconnects.
+2. `npx jiti test/hub.ts` — startup policy and cancellation, detached worker, management authentication, Unix socket permissions, authenticated agent links, mandatory dashboard auth, route isolation, SSE and reconnects.
 3. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
 4. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → rename, start a new session, `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
 5. Check browser rendering with synthetic events or a saved transcript. Never call a model in tests.

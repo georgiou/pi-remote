@@ -59,7 +59,8 @@ const agentDir = join(PROJECT, "agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 const TOKEN = "reprotoken123456";
 mkdirSync(join(agentDir, "extensions"), { recursive: true });
-writeFileSync(join(agentDir, "extensions", "pi-remote.json"), JSON.stringify({ token: TOKEN, bind: "127.0.0.1" }));
+delete process.env.PI_REMOTE_HUB_PAIR;
+writeFileSync(join(agentDir, "extensions", "pi-remote.json"), JSON.stringify({ token: TOKEN, bind: "127.0.0.1", hub: { autoStart: "never" } }));
 mkdirSync(join(PROJECT, ".pi"));
 writeFileSync(join(PROJECT, ".pi", "pi-remote.json"), JSON.stringify({ port: PORT, token: "ignored-token", bind: "::1" }));
 

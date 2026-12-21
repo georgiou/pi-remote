@@ -29,10 +29,12 @@ export function hubPresent(path: string): boolean {
 // same uid. Use Node's PSK-only TLS over the socket with a distinct random
 // secret per pairing. No certificate suites, no plaintext registration key.
 const cipher = "ECDHE-PSK-CHACHA20-POLY1305";
-const transport = {
+export const transport = {
   ciphers: cipher, minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ALPNProtocols: ["h2"],
 } as const;
-const newKey = () => randomBytes(32).toString("base64url");
+export const newKey = () => randomBytes(32).toString("base64url");
+export const CONTROL_PROTOCOL = "pi-remote-control/1";
+export type HubAction = "status" | "pair" | "stop";
 // Give the existing per-request token check a fresh credential bound to
 // this TLS session. Neither the browser key nor a pairing key is forwarded.
 const channelToken = (socket: tls.TLSSocket) =>
@@ -51,7 +53,13 @@ export class HubLink {
   token?: string;
   get connected(): boolean { return !!this.token; }
 
-  constructor(readonly path: string, private readonly key: string) {}
+  readonly path: string;
+  private readonly key: string;
+
+  constructor(path: string, key: string) {
+    this.path = path;
+    this.key = key;
+  }
 
   async start(serve: (req: h2.Http2ServerRequest, res: h2.Http2ServerResponse) => void): Promise<void> {
     const id = identity(this.key);
@@ -182,8 +190,18 @@ export class HubServer {
   private listing?: Promise<unknown>;
   isRunning = false;
 
-  constructor(readonly path: string, opts: ServerOptions = {}, pairs: string[] = []) {
+  readonly path: string;
+  private readonly admin?: string;
+
+  constructor(path: string, opts: ServerOptions = {}, pairs: string[] = [], admin?: string) {
+    this.path = path;
     this.key = resolveHubToken(opts.token) ?? newKey();
+    if (admin !== undefined) {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(admin) || admin === this.key) {
+        throw new Error("PI_REMOTE_HUB_ADMIN must be a distinct 32-byte base64url secret");
+      }
+      this.admin = admin;
+    }
     this.port = opts.port ?? DEFAULT_PORT;
     this.binds = hubBinds(opts.bind);
     this.urls = this.binds.map(b => `http://${urlHost(b)}:${this.port}/`);
@@ -192,6 +210,7 @@ export class HubServer {
 
   pair(key = newKey()): string {
     if (key === this.key) throw new Error("hub.token must differ from agent pairing keys");
+    if (key === this.admin) throw new Error("management and pairing keys must differ");
     if (this.pairs.size >= 64) throw new Error("too many pairings; restart the hub");
     this.pairs.set(identity(key), Buffer.from(key));
     return key;
@@ -222,16 +241,36 @@ export class HubServer {
     const ids = new WeakMap<tls.TLSSocket, string>();
     const local = tls.createServer({
       ...transport, handshakeTimeout: 5000,
+      ALPNProtocols: this.admin ? ["h2", CONTROL_PROTOCOL] : ["h2"],
       pskCallback: (socket, id) => {
         if (this.peers.has(id)) return null;
         ids.set(socket, id);
+        // Agent identities are hex digests. The three management identities
+        // require a separate PSK and are never accepted as agent links.
+        if (this.admin && (id === "admin:status" || id === "admin:pair" || id === "admin:stop")) {
+          return Buffer.from(this.admin);
+        }
         return this.pairs.get(id) ?? null;
       },
     }, socket => {
       const id = ids.get(socket);
-      if (!this.isRunning || !id || socket.getCipher().name !== cipher || socket.alpnProtocol !== "h2" || this.peers.has(id)) {
-        return socket.destroy();
+      if (!this.isRunning || !id || socket.getCipher().name !== cipher) return socket.destroy();
+      socket.disableRenegotiation();
+      if (id.startsWith("admin:")) {
+        if (!this.admin || socket.alpnProtocol !== CONTROL_PROTOCOL) return socket.destroy();
+        // Only act after the authenticated handshake. No management API on TCP.
+        socket.on("error", () => socket.destroy());
+        if (id === "admin:stop") {
+          socket.end(JSON.stringify({ stopped: true }), () => void this.stop());
+        } else if (id === "admin:pair") {
+          try { socket.end(JSON.stringify({ pair: this.pair() })); }
+          catch { socket.end(JSON.stringify({ error: "too many pairings; restart the hub" })); }
+        } else {
+          socket.end(JSON.stringify({ urls: this.urls, agents: this.peers.size, key: this.key }));
+        }
+        return;
       }
+      if (socket.alpnProtocol !== "h2" || this.peers.has(id)) return socket.destroy();
       // No DNS or dial: use only this established, authenticated connection.
       const channel = h2.connect("https://localhost", {
         createConnection: () => socket, settings: { enablePush: false },

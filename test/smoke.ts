@@ -505,10 +505,10 @@ async function main() {
   assert.deepEqual(loadConfig({ global: join(tmp, "missing.json") }), {});
 
   // Hub settings are global only, and do not override the standalone token.
-  writeFileSync(globalCfg, JSON.stringify({ port: 4444, token: "standalone", hub: { bind: "::1", port: "4666", token: "hub-token" } }));
-  writeFileSync(projectCfg, JSON.stringify({ port: 4555, hub: { bind: "tailscale", port: 4777, token: "ignored-token" } }));
+  writeFileSync(globalCfg, JSON.stringify({ port: 4444, token: "standalone", hub: { bind: "::1", port: "4666", token: "hub-token", autoStart: "never" } }));
+  writeFileSync(projectCfg, JSON.stringify({ port: 4555, hub: { bind: "tailscale", port: 4777, token: "ignored-token", autoStart: "always" } }));
   assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
-    port: 4555, token: "standalone", hub: { bind: "::1", port: 4666, token: "hub-token" },
+    port: 4555, token: "standalone", hub: { bind: "::1", port: 4666, token: "hub-token", autoStart: "never" },
   });
   assert.deepEqual(loadConfig({ project: projectCfg }), { port: 4555 });
   writeFileSync(globalCfg, JSON.stringify({ port: 4444, hub: null }));
@@ -889,6 +889,9 @@ async function main() {
     const cRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
     const cf = sseFrames(cRes);
     assert.equal((await cf.next()).event, "hello");
+    for (const text of ["/web hub start", "/web hub status", "/web  HuB stop", "/web pair", "/web restart"]) {
+      assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text } })).status, 400);
+    }
     const c5 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "/web status" } });
     assert.equal(c5.status, 202, "extension command accepted while busy");
     assert.deepEqual(calls.send[calls.send.length - 1], {
@@ -897,6 +900,11 @@ async function main() {
     });
     const ev = await cf.next();
     assert.deepEqual(ev.data, { type: "command", text: "/web status", source: "web" }, "command echo on SSE");
+    for (const text of ["/web", "/web start"]) {
+      assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text } })).status, 202);
+      assert.equal(calls.send.at(-1)!.text, "/web status", "browser cannot queue a hub launch after stop");
+      assert.equal((await cf.next()).data.text, text);
+    }
     await cf.cancel();
     assert.equal(await waitFor(() => (server as any).clients.size === 0, 2000), true, "echo stream cleaned up");
   }

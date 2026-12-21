@@ -29,7 +29,6 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
 
@@ -133,7 +132,7 @@ export interface RemoteConfig {
   port?: number;
   bind?: string;
   token?: string;
-  hub?: ServerOptions;
+  hub?: ServerOptions & { autoStart?: "ask" | "always" | "never" };
 }
 
 /** Result of reading one config file. */
@@ -171,6 +170,9 @@ export function readConfigFile(p: string): ConfigFileRead {
       if (!hub || typeof hub !== "object" || Array.isArray(hub)) {
         return { value, missing: false, hubError: "hub must be an object" };
       }
+      if (hub.autoStart !== undefined && !["ask", "always", "never"].includes(hub.autoStart)) {
+        return { value, missing: false, hubError: "hub.autoStart must be ask, always or never" };
+      }
       if (hub.bind !== undefined && typeof hub.bind !== "string") {
         return { value, missing: false, hubError: "hub.bind must be a string" };
       }
@@ -182,6 +184,7 @@ export function readConfigFile(p: string): ConfigFileRead {
         return { value, missing: false, hubError: "hub.token must be a string" };
       }
       value.hub = {};
+      if (hub.autoStart !== undefined) value.hub.autoStart = hub.autoStart;
       if (hub.bind !== undefined) value.hub.bind = hub.bind;
       if (hubPort !== undefined) value.hub.port = hubPort;
       if (hub.token !== undefined) value.hub.token = hub.token;
@@ -302,7 +305,7 @@ let htmlCache: string | undefined;
 export function loadHtml(): string {
   if (htmlCache !== undefined) return htmlCache;
   try {
-    htmlCache = readFileSync(resolve(__dirname, "../web/index.html"), "utf8");
+    htmlCache = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
   } catch {
     htmlCache =
       "<!doctype html><meta charset='utf-8'><title>pi-remote</title>" +
@@ -331,8 +334,11 @@ export class RemoteServer {
   private running = false;
   private pingTimer?: ReturnType<typeof setInterval>;
 
-  constructor(bridge: Bridge, opts: ServerOptions = {}, readonly hub?: HubLink) {
+  readonly hub?: HubLink;
+
+  constructor(bridge: Bridge, opts: ServerOptions = {}, hub?: HubLink) {
     this.bridge = bridge;
+    this.hub = hub;
     let binds: string[];
     if (opts.bind === "tailscale") {
       // Listen on every tailnet family present (v4 first: most tailnet
@@ -880,8 +886,9 @@ export class RemoteServer {
       return;
     }
     const { pi, ctx } = bridge;
-    // A dashboard command must not switch an agent to listening on TCP.
-    if (this.hub && /^\/web(?:\s|$)/.test(text) && !/^\/web(?: +(?:start|status|url|config|stop))?\s*$/.test(text)) {
+    // Neither a standalone browser nor a paired agent may administer a hub
+    // or change sharing modes. Pi splits extension commands on a literal space.
+    if (/^\/web(?: |$)/i.test(text) && !/^\/web(?: +(?:start|status|url|config|stop))?\s*$/.test(text)) {
       return this.json(res, 400, { error: "change sharing mode from the agent terminal" });
     }
     // TUI built-ins aren't in pi.getCommands(). Never send these to a model.
@@ -918,8 +925,11 @@ export class RemoteServer {
       }
     }
     try {
+      // While serving, /web [start] means status. Keep that meaning even
+      // if a concurrent /web stop is ahead of it in the command queue.
+      const dispatch = runsCommand && /^\/web(?: +start)?\s*$/.test(text) ? "/web status" : text;
       pi.sendUserMessage(
-        text,
+        dispatch,
         mode === "send" ? { expandPromptTemplates: true } : { deliverAs: mode, expandPromptTemplates: true },
       );
     } catch (err: any) {

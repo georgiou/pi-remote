@@ -8,12 +8,14 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HubLink, HubServer, hubBinds, hubPresent } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
+import { launchHub, manageHub } from "../extensions/background.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pir-hub-"));
 const agentDir = process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
 delete process.env.PI_REMOTE_HUB_PAIRS;
 delete process.env.PI_REMOTE_HUB_PAIR;
 delete process.env.PI_REMOTE_HUB_TOKEN;
+delete process.env.PI_REMOTE_HUB_ADMIN;
 const socket = join(agentDir, "remote/hub.sock");
 const settings = join(agentDir, "extensions/pi-remote.json");
 const project = join(dir, ".pi");
@@ -29,10 +31,18 @@ function agent(name: string, hub = false) {
   const events = new Map<string, Function>();
   const notes: string[] = [], sent: string[] = [];
   let pair = "";
+  const prompts: string[][] = [];
+  let choice: number | undefined;
   let command: Function;
   const ctx = {
     cwd: dir, hasUI: true, isIdle: () => true, isProjectTrusted: () => true,
-    ui: { notify: (text: string) => notes.push(text), input: async () => pair },
+    ui: {
+      notify: (text: string) => notes.push(text), input: async () => pair,
+      select: async (_title: string, options: string[]) => {
+        prompts.push(options);
+        return choice === undefined ? undefined : options[choice];
+      },
+    },
     sessionManager: {
       getSessionId: () => name, getLeafEntry: () => ({
         id: "one", type: "message", message: { role: "user", content: [{ type: "image", data: "private image bytes" }] },
@@ -47,7 +57,9 @@ function agent(name: string, hub = false) {
     on: (n: string, f: Function) => { events.set(n, f); return () => events.delete(n); },
   } as any);
   return {
-    notes, sent, events, flags,
+    notes, sent, events, flags, ctx, prompts,
+    choose: (index?: number) => { choice = index; },
+    input: (key: string) => { pair = key; },
     async run(args: string) { await command(args, ctx); return notes.at(-1) ?? ""; },
     async start(key = "") { pair = key; await events.get("session_start")!({ reason: "startup" }, ctx); },
     async quit() { await events.get("session_shutdown")!({ reason: "quit" }); },
@@ -59,6 +71,146 @@ async function until(check: () => Promise<boolean>, max = 1500) {
   while (!await check()) {
     if (Date.now() > deadline) assert.fail("condition timed out");
     await sleep(20);
+  }
+}
+
+async function background() {
+  delete process.env.PI_REMOTE_HUB_TOKEN;
+  delete process.env.PI_REMOTE_HUB_PAIRS;
+  const owner = agent("owner"), other = agent("other");
+  const admin = process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
+  const configure = (autoStart?: unknown, hubPort = port) => writeFileSync(settings, JSON.stringify({
+    bind: "127.0.0.1", token: standaloneToken, hub: { autoStart, port: hubPort, bind: "127.0.0.1" },
+  }));
+  writeFileSync(join(project, "pi-remote.json"), JSON.stringify({ port: port + 2, hub: { autoStart: "always" } }));
+  const get = (url: string, key = "") => fetch(url, {
+    headers: { connection: "close", authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(3000),
+  });
+  try {
+    configure();
+    assert.match(await owner.run("config"), /hub\.autoStart: ask\s+\[default\]/);
+    await owner.start(); // --web, Esc
+    assert.match(owner.notes.at(-1)!, /cancelled/);
+    assert.deepEqual(owner.prompts[0], ["Start a background hub and connect", "Start standalone", "Cancel"]);
+    owner.choose(2);
+    assert.match(await owner.run(""), /cancelled/);
+    owner.ctx.hasUI = false;
+    assert.match(await owner.run("start"), /no UI/);
+    owner.ctx.hasUI = true;
+    assert(!existsSync(socket) && !owner.events.has("input"));
+    owner.choose(1);
+    assert.match(await owner.run("start"), /pi-remote started/);
+    const local = `http://127.0.0.1:${port + 2}/api/state`;
+    assert.equal((await get(local, standaloneToken)).status, 200);
+    owner.choose(2);
+    assert.match(await owner.run("restart"), /cancelled/);
+    assert.equal((await get(local, standaloneToken)).status, 200, "cancel keeps a working listener");
+    await owner.run("stop");
+    const prompts = owner.prompts.length;
+    for (const invalid of [true, null, "", "auto"]) {
+      configure(invalid);
+      assert.match(await owner.run("start"), /hub\.autoStart must/);
+    }
+    configure("never");
+    assert.match(await owner.run("config"), /hub\.autoStart: never\s+\[global\]/);
+    assert.match(await owner.run("start"), /pi-remote started/);
+    assert(!existsSync(socket));
+    await owner.run("stop");
+    configure("always", port + 1); // canary owns this port
+    assert.match(await owner.run("start"), /EADDRINUSE/);
+    assert(!existsSync(socket) && !owner.events.has("input"));
+    configure("always");
+    process.env.PI_REMOTE_HUB_TOKEN = admin;
+    assert.match(await owner.run("start"), /PI_REMOTE_HUB_ADMIN must be a distinct/);
+    delete process.env.PI_REMOTE_HUB_TOKEN;
+    process.env.PI_REMOTE_HUB_PAIRS = admin;
+    assert.match(await owner.run("start"), /management and pairing keys must differ/);
+    delete process.env.PI_REMOTE_HUB_PAIRS;
+    assert(!existsSync(socket));
+    await assert.rejects(launchHub(socket, { port, bind: "127.0.0.1" }, [], () => {
+      assert(hubPresent(socket));
+      throw new Error("cancel bootstrap");
+    }), /cancel bootstrap/);
+    await until(async () => !existsSync(socket)); // no orphan before commit
+    process.env.PI_REMOTE_HUB_PAIR = randomBytes(32).toString("base64url");
+    assert.match(await owner.run("start"), /socket missing/);
+    delete process.env.PI_REMOTE_HUB_PAIR;
+    writeFileSync(socket, "unsafe");
+    assert.match(await owner.run("start"), /private/);
+    assert.equal(readFileSync(socket, "utf8"), "unsafe");
+    unlinkSync(socket);
+    assert.match(await owner.run("standalone"), /pi-remote started/);
+    assert(!existsSync(socket));
+    await owner.run("stop");
+    assert.equal(owner.prompts.length, prompts);
+
+    configure("ask");
+    owner.choose(0);
+    const started = await owner.run("start");
+    assert.match(started, /connected to background hub/);
+    assert.equal(owner.prompts.length, prompts + 1);
+    assert(hubPresent(socket));
+    delete process.env.PI_REMOTE_HUB_ADMIN;
+    const info = await owner.run("hub status");
+    const browser = info.match(/Network key: ([^\n]+)/)?.[1];
+    assert(browser && browser.length === 43 && info.includes(admin));
+    assert(!started.includes(browser) && !started.includes(admin));
+    assert(![await owner.run("config"), await owner.run("status")].some(s => s.includes(admin) || s.includes(browser)));
+    const list = async () => (await (await get(base + "/api/sessions", browser)).json()).sessions;
+    await until(async () => (await list()).length === 1);
+    assert((await (await get(base, browser)).text()).includes("<body data-hub>"));
+    assert.equal((await get(base)).status, 401);
+    assert.equal((await get(base, admin)).status, 401);
+    assert.match(await other.run("hub start"), /already exists/);
+    const pair = (await owner.run("hub pair")).split(": ")[1];
+    assert(pair && pair !== browser && pair !== admin);
+    for (const denied of [browser, pair, randomBytes(32).toString("base64url")]) {
+      await assert.rejects(manageHub(socket, denied, "stop"), /authentication failed/);
+    }
+    configure("always");
+    await other.start(admin); // Management credentials cannot register an agent.
+    assert.match(other.notes.at(-1)!, /authentication failed/);
+    assert(!other.events.has("input"));
+    assert.equal((await list()).length, 1);
+    configure("never"); // Existing hub wins regardless of policy.
+    await other.start(pair);
+    assert.equal(other.prompts.length, 0);
+    await until(async () => (await list()).length === 2);
+    const id = (await list())[0].id;
+    const blocked = await fetch(`${base}/s/${id}/api/message`, {
+      method: "POST", headers: { authorization: `Bearer ${browser}`, "content-type": "application/json" },
+      body: JSON.stringify({ text: "/web hub stop" }),
+    });
+    assert.equal(blocked.status, 400);
+    await owner.run("stop");
+    await until(async () => (await list()).length === 1);
+    assert.match(await owner.run("hub status"), /1 connected/);
+    await owner.quit();
+    assert.equal((await list())[0].name, "other", "hub outlives the initiating session");
+    other.input(admin);
+    assert.match(await other.run("hub stop"), /background hub stopped/);
+    await until(async () => !existsSync(socket));
+    assert(!other.events.has("input"));
+
+    configure("always");
+    other.ctx.hasUI = false;
+    assert.match(await other.run("start"), /set PI_REMOTE_HUB_ADMIN/);
+    process.env.PI_REMOTE_HUB_ADMIN = admin;
+    await other.start();
+    other.ctx.hasUI = true;
+    assert.match(other.notes.at(-1)!, /connected to background hub/);
+    assert.equal(other.prompts.length, 0);
+    assert.match(await other.run("hub stop"), /background hub stopped/);
+    await until(async () => !existsSync(socket));
+    configure("never");
+    assert.match(await other.run("hub start"), /connected to background hub/);
+    assert.match(await other.run("hub stop"), /background hub stopped/);
+    await until(async () => !existsSync(socket));
+    console.log("ok — ask/always/never, background startup, admin isolation, pairing and independent lifetime");
+  } finally {
+    await Promise.all([owner.quit(), other.quit()]);
+    if (existsSync(socket)) await manageHub(socket, admin, "stop").catch(() => {});
+    delete process.env.PI_REMOTE_HUB_ADMIN;
   }
 }
 
@@ -291,6 +443,7 @@ async function run() {
     assert.equal((await get("/api/sessions", fixedAuth)).status, 401);
     assert.equal((await get("/api/sessions", { authorization: `Bearer ${privateKey}` })).status, 200);
     await hub.quit();
+    await background();
     writeFileSync(socket, "not a socket");
     await assert.rejects(new HubServer(socket, { bind: "127.0.0.1" }).start(), /private/);
     assert.equal(readFileSync(socket, "utf8"), "not a socket");

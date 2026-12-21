@@ -2,7 +2,7 @@
 
 Live web view + full control for your current **pi** session. Watch your tmux session from a browser — on the same machine or anywhere on your Tailscale network — and send prompts, steer, or stop the agent from the web. The terminal keeps working normally the whole time; both clients see the same session.
 
-Built as a pi extension that runs **in-process**. The web server is **off by default**. Use it standalone or run the [optional hub](#multiple-agents-on-one-host) to control several live pi processes from one authenticated dashboard.
+The pi extension is **off by default**. Run `/web` to choose between a standalone server in pi and a [background hub](#multiple-agents-on-one-host) that controls several live pi processes from one authenticated dashboard.
 
 ```
 tmux → pi TUI (unchanged, yours)
@@ -28,9 +28,9 @@ tmux → pi TUI (unchanged, yours)
 - **Session actions** — rename the current session, start a fresh one, or fork from an earlier user message
 - **Session model picker** — change the model or thinking level when pi is idle, without changing defaults for new sessions
 - **Both clients at once** — web input appears in the TUI as a normal user message (with a "web" badge in the web view; the TUI shows a "message sent from web" notification)
-- **Auth** — random per-start token; the URL with token is printed on demand via `/web status` (the one-time start note shows only the port; no persistent status line). All API routes require it.
+- **Auth** — random credentials per start unless configured. Use `/web status` for a standalone link or `/web hub status` for a background dashboard login.
 - **Tailscale-aware** — bind to your Tailscale IP (auto-detected) so your phone/laptop on the tailnet can open it
-- **Start/stop at will** — `/web` in the TUI; `--web` flag; auto-stops on exit; survives `/new`, `/resume`, `/fork`
+- **Start/stop at will** — `/web` in the TUI or the `--web` flag. Quitting pi disconnects that session, not the background hub.
 - **Minimal overhead** — zero runtime dependencies (Node builtins only); no server until started, no preview processing when no browser is connected
 - **Session-switch safe** — open tabs stay connected across `/new`, `/resume`, `/fork`, and `/reload`. `/tree` refreshes the displayed branch. The server rejects browser sends and aborts aimed at a previous session or branch.
 
@@ -49,7 +49,7 @@ Note: pi records local-path installs **relative** to `~/.pi/agent/` in `settings
 Git:
 
 ```bash
-pi install git:github.com/<you>/pi-remote
+pi install git:github.com/georgiou/pi-remote
 ```
 
 Copy (recommended for development — no reference to the repo in settings):
@@ -79,17 +79,20 @@ In any pi TUI session (e.g. inside tmux):
 
 | Command | Effect |
 |---|---|
-| `/web` | Start the web view. Detect a local hub, otherwise run standalone. When already running, show status. |
-| `/web standalone` | Start a separate HTTP server without checking for a hub. |
-| `/web pair` | In the hub terminal only: generate a pairing key for one agent. |
-| `/web stop` | Stop the web view. It stays off across session switches and reloads, even with `--web`. |
-| `/web restart` | Repeat detection. Random tokens rotate; fixed tokens stay the same unless you change them. |
+| `/web` or `/web start` | Pair with an existing hub, otherwise ask how to start. If already sharing, show status. |
+| `/web standalone` | Start a separate HTTP server without checking for a hub or asking. |
+| `/web hub start` | Start a background hub and connect this session without asking. |
+| `/web hub status` | Show background hub addresses, connected count, browser login and management key in the terminal. |
+| `/web hub pair` | Generate a pairing key for one more agent. `/web pair` also works. |
+| `/web hub stop` | Shut down the background hub for all agents. |
+| `/web stop` | Disconnect just this agent or stop its standalone server. It stays off across session switches and reloads. |
+| `/web restart` | Repeat discovery for this agent. Does not restart a background hub. |
 | `/web status` | Show standalone URL(s) with token, hub connection status, or dashboard credentials (hub terminal only). `/web url` is an alias. |
 | `/web config` | Show effective config with per-key provenance (global/project/default) and file status. Read-only — config files are edited by hand, by convention (same as the bundled `sandbox` extension's `/sandbox`). |
 | `/web bind <addr>` | (Re)start bound to `<addr>`: an IP (v4/v6), `0.0.0.0`, `::`, or `tailscale` (v4+v6). |
 
 
-**From the web:** type `/` in the composer to see session actions, extension commands, prompt templates and skills. Tab completes a command. Extension commands run immediately, even while the agent is busy. Templates and skills expand into a message. Other built-in commands such as `/model`, `/resume` and `/compact` are terminal-only.
+**From the web:** type `/` in the composer to see session actions, extension commands, prompt templates and skills. Tab completes a command. Extension commands run immediately, even while the agent is busy. Templates and skills expand into a message. Other built-in commands such as `/model`, `/resume` and `/compact` are terminal-only. Use the terminal to change sharing mode or manage the hub, not the browser composer.
 
 | Session action | In the browser | Composer shortcut |
 |---|---|---|
@@ -115,39 +118,43 @@ Tool rows show the command, file or search pattern, even after a refresh. Expand
 
 Failed and aborted responses appear in the transcript. Scroll up to read without following new output; return to the bottom to follow it again.
 
-CLI flags (`--web` starts the server once at launch):
+CLI flags (`--web` runs the same discovery and selection once at launch):
 
 ```bash
-pi --web                                # start on boot, default 127.0.0.1:4173
+pi --web                                # pair or ask; default bind is loopback
 pi --web --web-port 4174                # custom port
 pi --web --web-bind tailscale           # bind to the Tailscale IP (auto-detected)
 ```
 
 ### Multiple agents on one host
 
-Install the same package with `pi install` as above. No second installation, daemon or sandbox is required. On Unix with Node 22:
+Use one Git, local or copy installation on Unix with Node 22.19+. You don't need a second pi session, tmux or a service manager.
 
-1. In a dedicated terminal, run `pi --web-hub-server`. Leave it running. Its own pi session is **not** published. Like standalone mode, the hub listens only on loopback (`127.0.0.1` and `::1`) on port `4173` by default. Use `--web-port 4174` if 4173 is taken, or [opt in to Tailscale](#tailscale-access) for remote access.
-2. In that terminal, run `/web status`. Open the displayed address and sign in with **username `pi` and the network key as the password**. The key is random per hub start unless you [configure a fixed hub token](#config-files). The extension never puts it in a URL or writes it to disk. All hub pages, APIs and streams require it, including on localhost. Anyone with this key controls **all paired agents**. Use a trusted browser; browsers may cache HTTP Basic credentials.
-3. Run `/web pair` in the hub terminal. In an agent, run `/web` or start `pi --web`. Paste the **agent pairing key**, not the network key, into the pairing prompt. Repeat with a new pairing key per agent. The dashboard lists connected agents; select one to open the usual session UI.
-4. `/web stop` in an agent disconnects just that agent. In the hub terminal it shuts down the dashboard. Agents retry a lost link but never open a TCP port on disconnect. After a hub restart, sign in again if the network key changed. Use `/web pair` and `/web restart` to re-pair agents with new pairing keys.
+1. Run `/web` in the first session. Choose **Start a background hub and connect**. The hub starts in its own Node process and pairs this agent automatically. **Start standalone** shares only this session. **Cancel** or Esc changes nothing.
+2. In the launching terminal, run `/web hub status`. **Save the management key privately before quitting pi.** Open a displayed address and sign in as **`pi`** with the **network key** as the password. Every hub route requires authentication, including on localhost. Anyone with the network key controls all paired agents. Browsers may cache HTTP Basic credentials.
+3. Run `/web hub pair` in the launching terminal. In another agent run `/web` and paste the **agent pairing key** into the prompt. Generate a separate pairing key for each agent. Select a connected session on the dashboard to open it.
+4. `/web stop` or quitting pi disconnects only that agent. The background hub stays up even with zero agents. `/web hub stop` shuts it down. From a different pi terminal, enter the **management key** when prompted by `/web hub status`, `/web hub pair` or `/web hub stop`. Never paste keys into chat or command arguments.
+
+The management key is independent of the login and agent keys. The launching process remembers it across `/reload` and session changes, but the extension never writes it to disk. If you lose it and the original terminal is gone, verify the `extensions/hub-worker.ts` process belongs to this hub before sending it `SIGTERM`. Do not delete a live socket.
+
+**Dedicated alternative:** `pi --web-hub-server` still runs the hub in the foreground without publishing its own session. Use `/web status`, `/web pair` and `/web stop` in that dedicated terminal. Quitting it stops that hub. Both hub modes default to loopback on port `4173` with no port fallback; use `--web-port 4174` if needed or [opt in to Tailscale](#tailscale-access).
 
 **Local discovery:** agents connect only to `~/.pi/remote/hub.sock` (`<agent-dir>/remote/hub.sock` with a custom agent directory). The hub creates a private directory (`0700`) and socket (`0600`). With bwrap, make that directory visible at the same location in each sandbox. The socket is not proof of identity: a separate pairing key authenticates both ends. Keep the hub's code and credentials outside other agents' write access; a shared writable home is not isolation between same-UID processes.
 
-With no socket or configured pairing, `/web` works as before. Unsafe permissions, failed authentication or a stale socket stop startup rather than silently exposing a listener. If the hub crashed, verify no hub is running before removing a stale `hub.sock`. `/web standalone` and `/web bind <addr>` explicitly bypass discovery.
+A detached hub stays inside its original sandbox. If bwrap tears down the PID namespace or kills the process group on exit, launch the hub in a longer-lived sandbox instead. Unsafe permissions, a missing socket for a configured pairing, failed authentication or a stale socket stop startup rather than silently exposing a listener. If the hub crashed, verify no hub is running before removing a stale `hub.sock`. `/web standalone` and `/web bind <addr>` explicitly bypass discovery.
 
-For unattended pairing, give the hub a comma-separated `PI_REMOTE_HUB_PAIRS` list of independent random secrets and each agent just its own `PI_REMOTE_HUB_PAIR`. Generate each with `node -p 'require("node:crypto").randomBytes(32).toString("base64url")'`. Pass them privately to the respective processes, not via a shared profile or project file. Reusing these pairings across hub restarts allows automatic reconnection. They never authorize dashboard access.
+For unattended pairing, give the hub a comma-separated `PI_REMOTE_HUB_PAIRS` list of independent random secrets and each agent just its own `PI_REMOTE_HUB_PAIR`. Generate each with `node -p 'require("node:crypto").randomBytes(32).toString("base64url")'`. Pass them privately to the respective processes, not via a shared profile or project file. Reusing these pairings across hub restarts allows automatic reconnection. They never authorize dashboard access. Agents retry a lost link without opening a TCP listener. For fresh pairings after a restart, generate new keys and run `/web restart` in each agent.
 
 ### Tailscale access
 
 Both modes default to loopback. To listen on your tailnet instead, choose one:
 
 ```bash
-pi --web --web-bind tailscale             # standalone
-pi --web-hub-server --web-bind tailscale  # dashboard
+pi --web --web-bind tailscale             # choose standalone or background hub
+pi --web-hub-server --web-bind tailscale  # dedicated foreground hub
 ```
 
-pi-remote listens on the IPv4 and IPv6 addresses it finds on Linux `tailscale0`, on the same port and no other interface. The hub refuses to start in this mode if it finds no Tailscale address. `/web status` prints the URL(s). For the hub, sign in as `pi` with the network key; standalone URLs include the token.
+pi-remote listens on the IPv4 and IPv6 addresses it finds on Linux `tailscale0`, on the same port and no other interface. The hub refuses to start in this mode if it finds no Tailscale address. Use `/web hub status` for background hub URLs, or `/web status` for a dedicated hub or standalone session. For the hub, sign in as `pi` with the network key; standalone URLs include the token.
 
 In **standalone mode only**, a specific address works too: `/web bind <ip>` accepts v4 or v6 literals (`/web bind fd7a:115c::1`), and `0.0.0.0` / `::` bind all interfaces (`::` serves both stacks). With a wildcard bind the Tailscale URL(s) show in `/web status` alongside localhost. Prefer `tailscale` over `0.0.0.0`/`::` — it avoids exposing the port on your LAN.
 
@@ -157,7 +164,7 @@ The project can override **only the standalone port**. Pi may automatically trus
 
 | Scope | Path | Notes |
 |---|---|---|
-| Global | `~/.pi/agent/extensions/pi-remote.json` (or `<agent-dir>/extensions/pi-remote.json`) | Standalone `port`, `bind`, `token`; hub `hub.bind`, `hub.port`, `hub.token` |
+| Global | `~/.pi/agent/extensions/pi-remote.json` (or `<agent-dir>/extensions/pi-remote.json`) | Standalone `port`, `bind`, `token`; hub `hub.autoStart`, `hub.bind`, `hub.port`, `hub.token` |
 | Project | `<project>/.pi/pi-remote.json` | Standalone `port` only, for trusted projects |
 
 Example global config for IPv4 loopback only (omit both `bind` fields to listen on IPv6 loopback too):
@@ -167,13 +174,24 @@ Example global config for IPv4 loopback only (omit both `bind` fields to listen 
   "bind": "127.0.0.1",
   "port": 4173,
   "hub": {
+    "autoStart": "ask",
     "bind": "127.0.0.1",
     "port": 4173
   }
 }
 ```
 
-**Hub:** `--web-bind` and `--web-port` override the corresponding `hub` settings independently. Omit `hub.bind` for both loopback addresses, or set it to `127.0.0.1`, `::1` or `tailscale`. `hub.port` defaults to `4173`. The hub never inherits top-level settings. Run `/web config` in the hub terminal to see each setting's source and the active listener without revealing the token. Apply edits with `/web restart`, which clears interactive pairings.
+**`hub.autoStart`** applies to `/web`, `/web start`, `/web restart` and `pi --web` only when there is no hub or configured agent pairing. An existing hub always requires pairing; no setting starts anything on a plain `pi` launch.
+
+| Value | When no hub is running |
+|---|---|
+| `"ask"` (default) | Choose background hub, standalone or cancel. Without a UI, nothing starts. |
+| `"always"` | Start a background hub and pair the launching agent automatically. |
+| `"never"` | Start standalone, as in v0.4.0. |
+
+For unattended startup without a terminal, supply a distinct `PI_REMOTE_HUB_ADMIN` to the trusted launcher (32 random bytes encoded as base64url, generated like a pairing key). The same secret can authorize later management from a trusted TUI. Never distribute it to agents or put it in a shared profile.
+
+**Hub:** `--web-bind` and `--web-port` override the corresponding `hub` settings independently. Omit `hub.bind` for both loopback addresses, or set it to `127.0.0.1`, `::1` or `tailscale`. `hub.port` defaults to `4173`. The hub never inherits top-level settings. `/web config` shows the startup policy and its source without revealing credentials. Apply hub changes with `/web hub stop` then `/web hub start` (or `/web restart` in a dedicated hub). Restarting clears interactive pairings.
 
 **Hub network key:** authentication is always required. The hub uses `PI_REMOTE_HUB_TOKEN` first, then `hub.token` in the global file, otherwise a fresh random key per start. For a fixed key, generate one with `node -p 'require("node:crypto").randomBytes(32).toString("base64url")'`. Use a unique value (8–256 printable ASCII characters, no spaces), distinct from the standalone token and agent pairing keys. Blank or invalid values prevent startup.
 
@@ -196,14 +214,14 @@ Example global config for IPv4 loopback only (omit both `bind` fields to listen 
 | State | Cost |
 |---|---|
 | Not started (default) | Nothing. The extension only registers a command, flags, and event handlers that no-op. |
-| Running, no browser open | One idle `node:http` server (~few MB RSS, ~0 CPU). Event forwarding is skipped entirely when no client is connected. |
+| Running, no browser open | One HTTP listener per bound address. A background hub uses its own Node process; paired agents have no TCP listeners. Event forwarding is skipped without clients. |
 | Browser open | One recent page on connect/reconnect, then small assistant deltas and batched tool previews. Closed tool rows don't redraw output. The model list loads only when you open the picker. |
 
 ## How it works
 
 - The extension walks back from the current leaf just far enough to fill a page, then forwards normalized events over SSE. Older pages are fetched on demand. `GET /api/state` still returns the full current branch for API clients.
 - Ordinary web input goes through `pi.sendUserMessage()` with `deliverAs: "steer" | "followUp"` and `expandPromptTemplates: true` — the same path as terminal input, so both clients share one session and pi's normal queueing + slash-command semantics.
-- During session replacement the server drops its old pi context, keeps browser streams open, then sends `session_changed` with the new snapshot. Session requests briefly return 503 during the switch. On quit it stops immediately; if no replacement takes over, it stops after 30 seconds.
+- During session replacement the server drops its old pi context, keeps browser streams open, then sends `session_changed` with the new snapshot. Session requests briefly return 503 during the switch. On quit the session's listener or agent link stops immediately; if no replacement takes over, it stops after 30 seconds. This does not stop a background hub.
 
 ## Docs
 
@@ -217,6 +235,8 @@ Example global config for IPv4 loopback only (omit both `bind` fields to listen 
 extensions/pi-remote.ts   extension entry: commands, flags, lifecycle, event bridge
 extensions/server.ts      HTTP + SSE server, auth, snapshot, tailscale detection
 extensions/hub.ts         optional keyed dashboard and paired Unix socket links
+extensions/background.ts  background launcher and authenticated local management
+extensions/hub-worker.ts  independent Node hub process
 test/hub.ts               hub auth, routing and lifecycle tests
 web/index.html            single-page UI (no CDN, no build step)
 test/smoke.ts             node-level smoke tests (fake bridge, real HTTP)

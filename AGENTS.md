@@ -4,10 +4,10 @@ Guidance for AI agents (and humans) working in this repository.
 
 ## What this is
 
-`pi-remote` is a pi extension package: a live web view + full control (send / steer / follow-up / abort) for the *current* pi session. An in-process Node HTTP+SSE server, started on demand, mirrors the session to a browser. Read `docs/DESIGN.md` for architecture and `docs/PLAN.md` for status/roadmap before making changes.
+`pi-remote` is a pi extension package: a live web view + full control (send / steer / follow-up / abort) for the *current* pi session. An in-process Node HTTP+SSE server or a paired hub mirrors the session to a browser. `/web` asks by default when there is no hub. Read `docs/DESIGN.md` for architecture and `docs/PLAN.md` for status/roadmap before making changes.
 
 - pi version in dev: **1.10.0** (global install at `~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent`; docs under its `docs/`, examples under `examples/extensions/`)
-- Node: v22. TypeScript runs via **jiti** (no build step, no type-check step).
+- Node: v22.19+. The extension runs via **jiti** (no build step). The detached worker runs via native Node type stripping, so its transitive imports must use erasable TypeScript and `node:*` only at runtime.
 
 ## Hard constraints (do not violate without explicit user approval)
 
@@ -19,7 +19,7 @@ Guidance for AI agents (and humans) working in this repository.
      ```bash
      D=$(mktemp -d); mkdir -p "$D/.pi" "$D/agent/extensions"
      echo '{"port":45999}' > "$D/.pi/pi-remote.json"
-     echo '{"bind":"127.0.0.1","token":"testfixedtoken123"}' > "$D/agent/extensions/pi-remote.json"
+     echo '{"bind":"127.0.0.1","token":"testfixedtoken123","hub":{"autoStart":"never"}}' > "$D/agent/extensions/pi-remote.json"
      tmux new-session -d -s piw -x 200 -y 50 -c "$D" "pi --agent-dir '$D/agent' --offline --approve -e $PWD/extensions/pi-remote.ts"
      sleep 8; tmux send-keys -t piw "/web" Enter; sleep 2
      # poll: ss -tln | grep :45999, curl /api/state with the config token
@@ -36,6 +36,10 @@ Guidance for AI agents (and humans) working in this repository.
 ```
 extensions/pi-remote.ts   extension entry: /web command, --web flags, lifecycle, event bridge
 extensions/server.ts      RemoteServer class: HTTP+SSE, auth, snapshot, Tailscale detect
+extensions/hub.ts         dashboard and authenticated Unix links
+extensions/background.ts  detached hub launcher and management client
+extensions/hub-worker.ts  independent Node entry point (erasable TS, no jiti)
+test/hub.ts               hub and agent lifecycle/security tests
 web/index.html            single-page UI (vanilla JS, no CDN, no build step)
 test/smoke.ts             smoke tests (jiti) — run with: npx jiti test/smoke.ts
 test/repro-midstream-connect.ts  mid-stream-connect regression (real web UI in DOM stub)
@@ -46,7 +50,7 @@ docs/PLAN.md              status + roadmap
 ## pi extension lifecycle gotchas (learned the hard way — see DESIGN.md §6)
 
 - `pi.on()` returns an unsubscribe function. `attach()` registers typed bridge subscriptions while serving; `detach()` removes them on stop or replacement.
-- On `/new`, `/resume`, `/fork`, `/reload`: the old instance gets `session_shutdown`, the factory **re-runs**, and the new instance gets `session_start`. `/reload` clears the module cache. Pass only the detached listener through the bounded handoff in `extensions/pi-remote.ts`, never the old `pi`/`ctx`. `/tree` uses `session_tree` instead.
+- On `/new`, `/resume`, `/fork`, `/reload`: the old instance gets `session_shutdown`, the factory **re-runs**, and the new instance gets `session_start`. `/reload` clears the module cache. Pass only the detached listener and optional hub management capability through the bounded handoff in `extensions/pi-remote.ts`, never the old `pi`/`ctx`. `/tree` uses `session_tree` instead.
 - Never start background resources in the factory (it can run in invocations that never start a session).
 - `ctx.*` from a previous instance is stale after replacement and may throw — only touch the current instance's `pi`/`ctx`.
 - All `ctx.ui.*` calls must be try/caught: in print/json modes `ctx.ui` may be absent (the `note()` helper exists for this).
