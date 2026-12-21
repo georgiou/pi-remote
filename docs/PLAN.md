@@ -8,6 +8,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ Recheck `PATH` for Node on every background launch to pick up Homebrew upgrades while pi is running.
 - ✅ Resolve symlinked background worker paths, allow an absolute `PI_REMOTE_NODE` override for packaged pi runtimes, and report worker startup failures with executable and exit details.
 
 - ✅ `/web`, `/web start` and `--web` ask by default when no hub exists. Global `hub.autoStart` also supports `always` and `never`. `/web standalone` bypasses discovery.

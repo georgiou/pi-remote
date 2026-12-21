@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HubLink, HubServer, hubBinds, hubPresent } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
-import { launchHub, manageHub } from "../extensions/background.ts";
+import { hubNode, launchHub, manageHub } from "../extensions/background.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pir-hub-"));
 const agentDir = process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
@@ -80,6 +80,18 @@ async function background() {
   delete process.env.PI_REMOTE_HUB_TOKEN;
   delete process.env.PI_REMOTE_HUB_PAIRS;
   // Reproduce macOS-style path aliases without needing a Mac.
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const env = { PATH: `.:${dir}:${bin}` };
+  writeFileSync(join(dir, "node"), "not executable", { mode: 0o600 });
+  assert.equal(hubNode(env), process.execPath);
+  symlinkSync(process.execPath, join(bin, "node"));
+  assert.equal(hubNode(env), join(bin, "node"));
+  assert.equal(hubNode({ ...env, PI_REMOTE_NODE: "/custom/node" }), "/custom/node");
+  assert.throws(() => hubNode({ ...env, PI_REMOTE_NODE: "node" }), /absolute path/);
+  unlinkSync(join(dir, "node"));
+  symlinkSync(process.execPath, join(dir, "node"));
+  assert.equal(hubNode(env), join(dir, "node"), "recheck PATH in order on each launch");
   const alias = join(dir, "alias");
   symlinkSync(join(__dirname, "../extensions"), alias);
   const worker = fork(join(alias, "hub-worker.ts"), [], { env: {}, execArgv: [], silent: true });

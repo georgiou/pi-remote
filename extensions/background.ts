@@ -1,9 +1,28 @@
 /** Launch and administer an independent Node hub. No pi runtime in the child. */
 import { fork } from "node:child_process";
-import { isAbsolute, join } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { connect } from "node:tls";
 import { CONTROL_PROTOCOL, hubPresent, newKey, transport, type HubAction } from "./hub.ts";
 import type { RemoteServer, ServerOptions } from "./server.ts";
+
+// Recheck on every launch: a package manager can replace node while pi is
+// running. Resolve in the parent so the worker still gets a clean environment.
+export function hubNode(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.PI_REMOTE_NODE !== undefined) {
+    if (!isAbsolute(env.PI_REMOTE_NODE)) throw new Error("PI_REMOTE_NODE must be an absolute path to Node 22.19+");
+    return env.PI_REMOTE_NODE;
+  }
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(dir)) continue; // Never resolve relative to the open project.
+    const candidate = join(dir, "node");
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch { /* Missing or inaccessible PATH entry. */ }
+  }
+  return process.execPath;
+}
 
 export interface Launch {
   path: string;
@@ -19,9 +38,7 @@ export async function launchHub(
 ): Promise<{ admin: string; agent: RemoteServer }> {
   const admin = process.env.PI_REMOTE_HUB_ADMIN ?? newKey();
   let agent: RemoteServer | undefined;
-  // Packaged pi executables aren't necessarily general-purpose Node binaries.
-  const execPath = process.env.PI_REMOTE_NODE ?? process.execPath;
-  if (!isAbsolute(execPath)) throw new Error("PI_REMOTE_NODE must be an absolute path to Node 22.19+");
+  const execPath = hubNode();
   const child = fork(join(__dirname, "hub-worker.ts"), {
     execPath,
     cwd: __dirname, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -32,8 +49,7 @@ export async function launchHub(
     const pair = await new Promise<string>((resolve, reject) => {
       const failed = (reason: string) => {
         clearTimeout(timeout);
-        const runtime = execPath === process.execPath ? `${execPath} (${process.version})` : execPath;
-        reject(new Error(`background hub failed: ${runtime}: ${reason}; try PI_REMOTE_NODE="$(command -v node)" pi with Node 22.19+ and a Git or copy install`));
+        reject(new Error(`background hub failed: ${execPath}: ${reason}; try PI_REMOTE_NODE="$(command -v node)" pi with Node 22.19+ and a Git or copy install`));
       };
       const timeout = setTimeout(() => { child.kill(); failed("startup timed out"); }, 10_000);
       child.on("error", (err: NodeJS.ErrnoException) => failed(err.code ?? "spawn error"));
@@ -48,7 +64,6 @@ export async function launchHub(
           else reject(new Error(reply.error ?? "background hub failed to start"));
         });
       });
-
     });
     agent = makeAgent(pair);
     await agent.start();
