@@ -97,7 +97,7 @@ async function background() {
   const worker = fork(join(alias, "hub-worker.ts"), [], { env: {}, execArgv: [], silent: true });
   try {
     const [hello] = await once(worker, "message", { signal: AbortSignal.timeout(5000) });
-    assert.deepEqual(hello, { ready: true });
+    assert.deepEqual(hello, { ready: true, handoff: true });
   } finally { if (worker.connected) worker.disconnect(); }
   const owner = agent("owner"), other = agent("other");
   const admin = process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
@@ -105,7 +105,7 @@ async function background() {
     bind: "127.0.0.1", token: standaloneToken, hub: { autoStart, port: hubPort, bind: "127.0.0.1" },
   }));
   writeFileSync(join(project, "pi-remote.json"), JSON.stringify({ port: port + 2, hub: { autoStart: "always" } }));
-  const get = (url: string, key = "") => fetch(url, {
+  const get = (url: string, key = "", method = "GET") => fetch(url, { method,
     headers: { connection: "close", authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(3000),
   });
   try {
@@ -188,6 +188,7 @@ async function background() {
     assert(pair && pair !== browser && pair !== admin);
     for (const denied of [browser, pair, randomBytes(32).toString("base64url")]) {
       await assert.rejects(manageHub(socket, denied, "stop"), /authentication failed/);
+      await assert.rejects(manageHub(socket, denied, "restart"), /authentication failed/);
     }
     configure("always");
     await other.start(admin); // Management credentials cannot register an agent.
@@ -198,7 +199,32 @@ async function background() {
     await other.start(pair);
     assert.equal(other.prompts.length, 0);
     await until(async () => (await list()).length === 2);
-    const id = (await list())[0].id;
+    const spare = (await owner.run("hub pair")).split(": ")[1];
+    const before = await list();
+    const id = before[0].id;
+    assert(!before.some((s: any) => "link" in s));
+    assert.match(await owner.run("hub restart"), /background hub restarted/);
+    assert.equal((await get(base)).status, 401);
+    assert.equal((await get(`${base}/s/${id}/api/stream`, browser, "HEAD")).status, 503);
+    await until(async () => (await list()).length === 2, 9000);
+    for (const session of before) {
+      const result = await get(`${base}/s/${session.id}/api/state`, browser);
+      assert.equal((await result.json()).sessionId, session.name);
+    }
+    assert((await owner.run("hub status")).includes(browser));
+    const late = agent("late");
+    try {
+      await late.start(spare); // Unused authorizations survive as well.
+      await until(async () => (await list()).length === 3);
+      const oldId = (await list()).find((s: any) => s.name === "late").id;
+      assert.deepEqual(await manageHub(socket, admin, "restart"), { restarted: true });
+      await late.run("stop");
+      late.input(spare);
+      await late.run("start"); // New link, same pairing: cannot take over the old tab.
+      await until(async () => (await list()).some((s: any) => s.name === "late"));
+      assert.equal((await get(`${base}/s/${oldId}/api/state`, browser)).status, 404);
+    } finally { await late.quit(); }
+    await until(async () => (await list()).length === 2, 9000);
     const blocked = await fetch(`${base}/s/${id}/api/message`, {
       method: "POST", headers: { authorization: `Bearer ${browser}`, "content-type": "application/json" },
       body: JSON.stringify({ text: "/web hub stop" }),

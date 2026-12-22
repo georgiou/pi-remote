@@ -266,8 +266,8 @@ export default function (pi: ExtensionAPI) {
 
   async function hubCommand(ctx: ExtensionContext, action = "status"): Promise<void> {
     if (action === "start") return start(ctx, "hub");
-    if (action !== "status" && action !== "pair" && action !== "stop") {
-      throw new Error("usage: /web hub [start|status|pair|stop]");
+    if (action !== "status" && action !== "pair" && action !== "stop" && action !== "restart") {
+      throw new Error("usage: /web hub [start|restart|status|pair|stop]");
     }
     if (!ctx.hasUI || ctx.mode === "rpc") throw new Error("manage the hub in a pi terminal");
     const path = hubPath();
@@ -279,6 +279,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (!key) return note(ctx, "pi-remote: cancelled");
     const reply = await manageHub(path, key, action);
+    if (reply.restarted) return note(ctx, "pi-remote: background hub restarted; agents will reconnect automatically");
     if (reply.stopped) {
       admin = undefined;
       if (server && !("dashboard" in server) && server.hub) {
@@ -350,7 +351,7 @@ export default function (pi: ExtensionAPI) {
     note(ctx, lines.join("\n"));
   }
 
-  const usage = "/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|hub [start|status|pair|stop]]";
+  const usage = "/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|hub [start|restart|status|pair|stop]]";
   async function command(args: string, ctx: ExtensionContext): Promise<void> {
     const [cmd, ...rest] = args.trim().split(/\s+/);
     switch (cmd.toLowerCase()) {
@@ -361,7 +362,7 @@ export default function (pi: ExtensionAPI) {
       case "standalone":
         return start(ctx, "standalone");
       case "hub":
-        if (rest.length > 1) throw new Error("usage: /web hub [start|status|pair|stop]");
+        if (rest.length > 1) throw new Error("usage: /web hub [start|restart|status|pair|stop]");
         if (server?.isRunning && "dashboard" in server) {
           return note(ctx, "Dedicated hub: use /web status, /web pair or /web stop.");
         }

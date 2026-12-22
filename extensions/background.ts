@@ -86,6 +86,7 @@ interface ControlReply {
   key?: string;
   pair?: string;
   stopped?: boolean;
+  restarted?: boolean;
   error?: string;
 }
 
@@ -99,7 +100,7 @@ export function manageHub(path: string, admin: string, action: HubAction): Promi
       ...transport, path, ALPNProtocols: [CONTROL_PROTOCOL], rejectUnauthorized: false,
       pskCallback: () => ({ identity: `admin:${action}`, psk: Buffer.from(admin) }),
     });
-    const timer = setTimeout(() => socket.destroy(), 5000);
+    const timer = setTimeout(() => socket.destroy(), action === "restart" ? 20_000 : 5000);
     let text = "";
     socket.on("error", () => socket.destroy());
     socket.once("secureConnect", () => {

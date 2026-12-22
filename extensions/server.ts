@@ -721,6 +721,7 @@ export class RemoteServer {
     if (this.hub && url.pathname === "/api/summary" && req.method === "GET") {
       // Listing agents must not serialize history, previews or credentials.
       return this.json(res, 200, {
+        link: this.hub.linkId,
         name: safe(() => bridge.pi.getSessionName()?.slice(0, 200)),
         cwd: bridge.ctx.cwd.slice(-512),
         busy: !bridge.ctx.isIdle(),

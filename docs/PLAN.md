@@ -8,6 +8,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ `/web hub restart` replaces the background worker via private in-memory IPC. Preserve credentials and pairings, and restore browser routes only for returning links.
 - ✅ Right-aligned user bubbles, plain assistant replies and compact tool rows without repeated speaker labels.
 - ✅ Display pi's context usage below the composer, refreshed after runs, model changes and compaction.
 - ✅ Single Send/Steer/Stop composer action, keyboard shortcuts and a header menu for secondary actions.

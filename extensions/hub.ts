@@ -34,7 +34,13 @@ export const transport = {
 } as const;
 export const newKey = () => randomBytes(32).toString("base64url");
 export const CONTROL_PROTOCOL = "pi-remote-control/1";
-export type HubAction = "status" | "pair" | "stop";
+export type HubAction = "status" | "pair" | "stop" | "restart";
+
+// Only passed over the inherited worker IPC pipe, never the management socket.
+export interface HubHandoff {
+  pairs: string[];
+  routes: { identity: string; id: string; link: string }[];
+}
 // Give the existing per-request token check a fresh credential bound to
 // this TLS session. Neither the browser key nor a pairing key is forwarded.
 const channelToken = (socket: tls.TLSSocket) =>
@@ -47,6 +53,8 @@ function identity(key: string): string {
 /** One outbound connection. HTTP/2 multiplexes the fixed pi operations and
  * SSE streams backwards over it. The agent's HTTP server never calls listen. */
 export class HubLink {
+  // A fresh pairing using the same key must not inherit an open browser tab.
+  readonly linkId = randomUUID();
   private socket?: tls.TLSSocket;
   private retry?: NodeJS.Timeout;
   private active = false;
@@ -121,7 +129,7 @@ type Peer = { id: string; channel: h2.ClientHttp2Session; token: string };
 
 /** Bounded summary, not /api/state. Never trust an agent to supply its own
  * routing ID, a URL, markup, or additional fields for the dashboard. */
-function summary({ id, channel, token }: Peer) {
+function summary({ id, channel, token }: Peer, continuity = false) {
   return new Promise<Record<string, unknown> | null>(resolve => {
     const req = channel.request({ ":path": "/api/summary", authorization: `Bearer ${token}` });
     const timer = setTimeout(() => req.close(), 1500);
@@ -136,6 +144,10 @@ function summary({ id, channel, token }: Peer) {
     req.on("end", () => {
       try {
         const data = JSON.parse(text);
+        if (continuity) {
+          resolve(typeof data.link === "string" && /^[a-f0-9-]{36}$/.test(data.link) ? { link: data.link } : null);
+          return;
+        }
         const label = (v: unknown) => typeof v === "string" ? v.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, 512) : "";
         resolve({ id, name: label(data.name), cwd: label(data.cwd), busy: data.busy === true });
       } catch { resolve(null); }
@@ -188,6 +200,10 @@ export class HubServer {
   private readonly binds: string[];
   private readonly port: number;
   private listing?: Promise<unknown>;
+  private restarting = false;
+  private readonly resuming = new Map<string, HubHandoff["routes"][number]>();
+  private resumeTimer?: NodeJS.Timeout;
+  onRestart?: () => Promise<void>;
   isRunning = false;
 
   readonly path: string;
@@ -216,11 +232,29 @@ export class HubServer {
     return key;
   }
 
+  restoreRoutes(routes: HubHandoff["routes"]): void {
+    clearTimeout(this.resumeTimer);
+    this.resuming.clear();
+    for (const route of routes) this.resuming.set(route.identity, route);
+    this.resumeTimer = setTimeout(() => this.resuming.clear(), 60_000).unref();
+  }
+
+  async handoff(): Promise<HubHandoff> {
+    const routes = [...this.resuming.values()];
+    await Promise.all([...this.peers].map(async ([identity, peer]) => {
+      const data = await summary(peer, true);
+      if (typeof data?.link === "string" && this.peers.get(identity) === peer) {
+        routes.push({ identity, id: peer.id, link: data.link });
+      }
+    }));
+    return { pairs: [...this.pairs.values()].map(key => key.toString()), routes };
+  }
+
   private async listen(server: http.Server | tls.Server, address?: string): Promise<void> {
     server.maxConnections = 100;
     server.on("connection", socket => {
-      this.sockets.add(socket);
       socket.on("error", () => socket.destroy());
+      this.sockets.add(socket);
       socket.once("close", () => this.sockets.delete(socket));
     });
     await new Promise<void>((resolve, reject) => {
@@ -247,7 +281,7 @@ export class HubServer {
         ids.set(socket, id);
         // Agent identities are hex digests. The three management identities
         // require a separate PSK and are never accepted as agent links.
-        if (this.admin && (id === "admin:status" || id === "admin:pair" || id === "admin:stop")) {
+        if (this.admin && (id === "admin:status" || id === "admin:pair" || id === "admin:stop" || id === "admin:restart")) {
           return Buffer.from(this.admin);
         }
         return this.pairs.get(id) ?? null;
@@ -260,7 +294,19 @@ export class HubServer {
         if (!this.admin || socket.alpnProtocol !== CONTROL_PROTOCOL) return socket.destroy();
         // Only act after the authenticated handshake. No management API on TCP.
         socket.on("error", () => socket.destroy());
-        if (id === "admin:stop") {
+        socket.setTimeout(20_000, () => socket.destroy());
+        if (this.restarting) return socket.end(JSON.stringify({ error: "hub restart in progress" }));
+        if (id === "admin:restart") {
+          if (!this.onRestart) return socket.end(JSON.stringify({ error: "hub not ready to restart" }));
+          this.restarting = true;
+          this.onRestart().then(
+            () => socket.end(JSON.stringify({ restarted: true })),
+            (err: Error) => {
+              this.restarting = false;
+              socket.end(JSON.stringify({ error: err.message }));
+            },
+          );
+        } else if (id === "admin:stop") {
           socket.end(JSON.stringify({ stopped: true }), () => void this.stop());
         } else if (id === "admin:pair") {
           try { socket.end(JSON.stringify({ pair: this.pair() })); }
@@ -275,10 +321,19 @@ export class HubServer {
       const channel = h2.connect("https://localhost", {
         createConnection: () => socket, settings: { enablePush: false },
       });
-      const peer = { id: randomUUID(), channel, token: channelToken(socket) };
+      const peer: Peer = { id: randomUUID(), channel, token: channelToken(socket) };
       this.peers.set(id, peer);
       channel.on("error", () => channel.destroy());
       channel.once("close", () => this.peers.delete(id));
+      const route = this.resuming.get(id);
+      if (route) {
+        // Only restore an old URL for the same authenticated, still-running link.
+        void summary(peer, true).then(data => {
+          if (this.peers.get(id) !== peer || this.resuming.get(id) !== route) return;
+          if (data?.link === route.link) peer.id = route.id;
+          this.resuming.delete(id);
+        });
+      }
     });
     try {
       for (const address of this.binds) {
@@ -297,11 +352,20 @@ export class HubServer {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(handoff = false): Promise<void> {
     this.isRunning = false;
     for (const peer of this.peers.values()) peer.channel.destroy();
-    for (const socket of this.sockets) socket.destroy();
-    await Promise.all(this.listeners.splice(0).map(s => new Promise<void>(resolve => s.close(() => resolve()))));
+    for (const socket of this.sockets) {
+      // During replacement, keep the Unix control connection alive to reply.
+      // Agent channels are destroyed above and pending handshakes time out.
+      if (!handoff || socket.localPort !== undefined) socket.destroy();
+    }
+    await Promise.all(this.listeners.splice(0).map(s => new Promise<void>(resolve => {
+      // close() releases the Unix listener immediately. The restart request
+      // itself must remain connected until the replacement confirms startup.
+      if (handoff && s instanceof tls.Server) { s.close(); resolve(); }
+      else s.close(() => resolve());
+    })));
   }
 
   private authorized(header?: string): boolean {
@@ -330,13 +394,14 @@ export class HubServer {
         (req.method === "POST" && req.headers["content-type"] !== "application/json")) return fail(res, 403);
     const [path, query] = (req.url ?? "").split("?", 2);
     if (path === "/api/sessions" && req.method === "GET") {
-      this.listing ??= Promise.all([...this.peers.values()].map(summary)).then(rows => rows.filter(Boolean))
+      this.listing ??= Promise.all([...this.peers].filter(([id]) => !this.resuming.has(id)).map(([, p]) => summary(p))).then(rows => rows.filter(Boolean))
         .finally(() => { this.listing = undefined; });
       const sessions = await this.listing;
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ sessions }));
       return;
     }
     const match = /^\/s\/([a-f0-9-]{36})\/(?:api\/([a-z]+))?$/.exec(path);
+    if (match && [...this.resuming.values()].some(route => route.id === match[1])) return fail(res, 503);
     const peer = match && [...this.peers.values()].find(p => p.id === match[1]);
     const op = match?.[2];
     if ((path === "/" || (peer && !op)) && (req.method === "GET" || req.method === "HEAD")) {

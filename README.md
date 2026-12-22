@@ -51,11 +51,24 @@ Run `/web hub status` in that same terminal. Open a displayed address and sign i
 
 Repeat with a fresh pairing key for each additional agent. If the second terminal asks for a **management key**, you ran a hub management command. Cancel it and run just `/web` to join.
 
+### Restart after updating
+
+After `pi update git:github.com/georgiou/pi-remote`, run these commands in the launching pi terminal:
+
+```text
+/reload
+/web hub restart
+```
+
+The background hub reloads its code, keeping the same addresses, browser login, management key and agent pairings **in memory only**. Agents retry every five seconds. Leave browser tabs open; if an agent was unavailable during the restart, select it again on the dashboard. Refresh the page for updated browser code. Running agents need their own `/reload` only to pick up agent-side code changes.
+
+**First upgrade from a version without `hub restart`:** the old worker can't hand off its keys. Stop and start it once and pair the agents again. After that, use `/web hub restart` instead of stop/start. A crash, reboot or explicit stop still loses interactive pairings.
+
 ### Disconnect or stop
 
 - `/web stop` or quitting pi disconnects **only that agent**. In the browser, choose **⋯ → Disconnect**.
 - `/web hub stop` shuts down the **entire background hub**. It doesn't quit the pi sessions.
-- To manage the hub after the first pi session exits, run `/web hub status`, `/web hub pair` or `/web hub stop` in another pi terminal and enter the saved management key when prompted.
+- To manage the hub after the first pi session exits, run `/web hub status`, `/web hub pair`, `/web hub restart` or `/web hub stop` in another pi terminal and enter the saved management key when prompted.
 
 If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separate terminal. That pi session isn't shared. Use `/web status`, `/web pair` and `/web stop` there. Unlike a background hub, it stops when you quit that terminal's pi process.
 
@@ -124,7 +137,7 @@ Use `/web standalone` to bypass discovery regardless of this setting. Running pl
 
 Omit `bind` for both loopback addresses. The hub never inherits top-level settings. `--web-bind` and `--web-port` override the corresponding settings at launch. A trusted project's `.pi/pi-remote.json` can change **only the standalone port**.
 
-Use `/web restart` to repeat discovery for the current agent. To apply background hub changes, run `/web hub stop` followed by `/web hub start`. Restarting a hub clears interactive pairings. Generate new keys and use `/web restart` in the other agents to rejoin.
+Use `/web restart` to repeat discovery for the current agent. `/web hub restart` keeps the running hub's settings. To apply new network settings or rotate credentials, run `/web hub stop` followed by `/web hub start`. This clears interactive pairings. Generate new keys and use `/web restart` in the other agents to rejoin.
 
 For fixed credentials, use a different long random secret for each purpose. Generate one at a time in a trusted shell:
 
@@ -138,7 +151,7 @@ Standalone tokens require at least 8 characters. Fixed hub passwords require 8�
 
 Agents need access to the same `~/.pi/remote/hub.sock` (`<agent-dir>/remote/hub.sock` with a custom agent directory). If your sandboxes share the same pi home, install once. A detached hub can survive pi exiting but not the destruction of its sandbox's PID namespace. Launch it in a longer-lived sandbox if needed.
 
-A shared writable home doesn't isolate processes running as the same user. Keep trusted hub code and credentials out of other agents' reach. For unattended operation, supply these variables privately to the indicated processes, not in a shared shell profile:
+The socket accepts agent connections, not commands for other sessions. Each agent gets only its own pairing key. A shared writable home doesn't isolate processes running as the same user: an agent that can replace the worker code could read secrets on restart. For stronger isolation, run the hub in a trusted sandbox, keep its installation and credentials private, and share only the `remote/` socket directory with agent sandboxes (read-only where possible). For unattended operation, supply these variables privately to the indicated processes, not in a shared shell profile:
 
 | Variable | Purpose |
 |---|---|
@@ -168,4 +181,4 @@ pi update git:github.com/georgiou/pi-remote
 pi remove git:github.com/georgiou/pi-remote
 ```
 
-Stop a running background hub before updating or removing the extension. Restart pi or run `/reload` afterward. To install a specific release instead of tracking the default branch, append the tag to the install source, for example `pi install git:github.com/georgiou/pi-remote@v0.5.0`.
+For an update, follow [Restart after updating](#restart-after-updating). Before removal, stop the background hub. Restart pi or run `/reload` afterward. To install a specific release instead of tracking the default branch, append the tag to the install source, for example `pi install git:github.com/georgiou/pi-remote@v0.5.0`.
