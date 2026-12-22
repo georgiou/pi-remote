@@ -181,4 +181,4 @@ pi update git:github.com/georgiou/pi-remote
 pi remove git:github.com/georgiou/pi-remote
 ```
 
-For an update, follow [Restart after updating](#restart-after-updating). Before removal, stop the background hub. Restart pi or run `/reload` afterward. To install a specific release instead of tracking the default branch, append the tag to the install source, for example `pi install git:github.com/georgiou/pi-remote@v0.5.0`.
+For an update, follow [Restart after updating](#restart-after-updating). Before removal, stop the background hub. Restart pi or run `/reload` afterward. To install a specific release instead of tracking the default branch, append the tag to the install source, for example `pi install git:github.com/georgiou/pi-remote@v0.6.0`.

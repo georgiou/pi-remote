@@ -6,7 +6,9 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Unreleased
+## v0.6.0, pi 1.10.0
+
+**Upgrading a running v0.5.0 background hub:** `/reload` updates pi, not the detached worker. Stop and start the hub once and re-pair the other agents. Subsequent `/web hub restart` operations preserve pairings.
 
 - ✅ `/web hub restart` replaces the background worker via private in-memory IPC. Preserve credentials and pairings, and restore browser routes only for returning links.
 - ✅ Right-aligned user bubbles, plain assistant replies and compact tool rows without repeated speaker labels.
