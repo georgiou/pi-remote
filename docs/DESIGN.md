@@ -157,16 +157,18 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `tool_start` | `toolCallId`, `toolName`, `args` | `tool_execution_start` |
 | `tool_preview` | `updates: [{toolCallId, text}]` (replace each listed tail) | batched `tool_execution_update` |
 | `tool_end` | `toolCallId`, `isError` | `tool_execution_end` |
-| `agent` | `phase: start\|end\|settled`, `busy?` (settled) | `agent_start/end/settled` |
+| `agent` | `phase: start\|end\|settled`, `busy?`, `usage?` (settled) | `agent_start/end/settled` |
 | `turn` | `phase: start\|end`, `index` | `turn_start/end` |
-| `model` | `model`, `thinkingLevel` | `model_select` |
+| `model` | `model`, `thinkingLevel`, `usage?` | `model_select` |
 | `thinking` | `level` | `thinking_level_select` |
 | `session_name` | `name` | `session_info_changed` |
-| `compact` | `reason` | `session_compact` |
+| `compact` | `reason`, `usage?` | `session_compact` |
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
 | `command` | `text` (the /cmd line, or `/name`), `source` ("web"), `result?` (plain-text session name or usage) | `POST /api/message` dispatching an extension command or `/name` |
 | `web_status` | `text` (running state, binds and port), `urls: [{base, label?}]` (no tokens) | `showStatus` from terminal or web |
 | `session_changed` | `reason` (`new`/`resume`/`fork`/`reload`/`tree`), `snapshot` | extension (on rebind or branch navigation) |
+
+The composer displays pi's snapshot `usage` and refreshes it from events carrying the same field. Null hides the line; null `tokens` or `percent` after compaction display as `?`.
 
 `web_status` is the result of `/web status`, `/web url`, or `/web [start]` while already running. It is separate from the web-originated `command` echo. All connected tabs display the token-free addresses as text. Only on an explicit copy action does the browser append its own URL-encoded token locally. The terminal still prints the full URLs. Neither the command echo nor the status result is stored in the session, and other TUI notifications are not forwarded.
 

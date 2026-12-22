@@ -72,7 +72,7 @@ const bridgeCtx: any = {
   isProjectTrusted: () => true,
   isIdle: () => idle,
   abort: () => {},
-  getContextUsage: () => ({ tokens: 1 }),
+  getContextUsage: () => ({ tokens: idle ? 50 : 25, contextWindow: 100, percent: idle ? 50 : 25 }),
   ui: { notify: (m: string) => notified.push(m), setStatus: (_k: string, v: string) => statuses.push(v) },
   sessionManager: {
     getSessionId: () => sessionId,
@@ -267,7 +267,7 @@ function makeClient(token: string, base: string, html: string, name = "") {
   for (const id of [
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
-    "clients", "client-count", "client-list", "btn-older",
+    "clients", "client-count", "client-list", "btn-older", "context-usage",
     "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",
     "thinking-select", "model-apply", "model-cancel", "model-note", "btn-rename", "btn-new", "cwd",
     "session-dialog", "session-title", "session-hint", "name-field", "session-name", "fork-field", "fork-select",
@@ -340,6 +340,7 @@ async function checkModelPicker(c1: ReturnType<typeof makeClient>, c2: ReturnTyp
   emit("agent_settled", {});
   for (const c of [c1, c2]) {
     await waitForText(() => String(c.byId["btn-model"].disabled), "false", 2000, "idle picker");
+    assert.equal(c.byId["context-usage"].textContent, "Context 50.0% · 50 / 100 tokens");
     await c.byId["btn-model"].listeners.click();
   }
   assert.ok(dialog.open && apply.disabled && levels.disabled);

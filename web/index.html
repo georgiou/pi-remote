@@ -108,6 +108,7 @@ code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-fa
 .streaming-cursor::after { content: "▍"; animation: pulse 1s infinite; color: var(--accent); }
 #composer { position: relative; flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
 #composer .row { max-width: 900px; margin: 0 auto; display: flex; align-items: flex-end; background: var(--bg); border: 1px solid var(--border); border-radius: 24px; padding: 5px; }
+#context-usage { max-width: 900px; margin: 5px auto 0; text-align: right; font: 12px/1.4 var(--mono); color: var(--dim); }
 #composer .row:focus-within { border-color: var(--accent); }
 #btn-send { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
 #btn-send svg { width: 22px; height: 22px; }
@@ -190,6 +191,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>
     </button>
   </div>
+  <div id="context-usage" hidden></div>
 </div>
 <dialog id="session-dialog" aria-labelledby="session-title" aria-describedby="session-hint">
   <h2 id="session-title"></h2>
@@ -359,6 +361,13 @@ function shortModel(model) {
   const tail = id.slice(id.lastIndexOf("/") + 1);
   if (tail.length && tail.length <= 38) return "…/" + tail.join("");
   return id.slice(0, 11).join("") + "…" + id.slice(-28).join("");
+}
+function showUsage(usage) {
+  const line = $("context-usage");
+  line.hidden = !usage?.contextWindow;
+  if (line.hidden) return;
+  const percent = usage.percent == null ? "?" : usage.percent.toFixed(1) + "%";
+  line.textContent = `Context ${percent} · ${usage.tokens?.toLocaleString() ?? "?"} / ${usage.contextWindow.toLocaleString()} tokens`;
 }
 function updateMeta(s) {
   if (picker && !picker.saving && (s.model !== metaState.model || s.thinkingLevel !== metaState.thinkingLevel)) {
@@ -1041,6 +1050,7 @@ function renderSnapshot(s, reason) {
   resetStream();
   updateClients(meta);
   updateMeta(meta);
+  showUsage(meta.usage);
   setBusy(!!meta.busy);
   renderEntries(entries || [], livePage);
   showPreviews(toolPreviews || []);
@@ -1157,6 +1167,7 @@ function finalizeStream(message) {
 }
 
 function onMsg(d) {
+  if (d.usage !== undefined) showUsage(d.usage);
   // Measure before appending: a single message can be taller than the viewport.
   const follow = (d.type === "message_start" || d.type === "message_end" ||
     d.type === "tool_start" || d.type === "command" || d.type === "web_status") && atBottom();

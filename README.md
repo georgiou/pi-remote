@@ -64,6 +64,7 @@ If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separat
 - **↑ Send / Steer:** Click the arrow or press Enter to send. During a run, this steers the agent. Shift+Enter adds a newline.
 - **■ Stop:** While the agent is working and the composer is empty, the arrow becomes a stop button. With a draft, press Esc or choose **⋯ → Stop generation** to keep your text and stop the run.
 - **Follow-up:** To wait until the current run finishes, use Ctrl+Enter (⌘+Enter on Mac) or **⋯ → Send follow-up**.
+- **Context:** Below the message box, pi shows the percentage used and the token count against the context limit when available.
 - **History:** Scroll up to pause automatic following. Use **Load older messages** to read beyond the latest 100 entries. Expand tool rows to inspect arguments and results. Images are omitted.
 - **Session:** Click the title to rename the session. Open **⋯** and choose **New session** or **Fork session** while idle. These actions affect the terminal and every connected tab. Fork restores the selected prompt for editing without sending it.
 - **Model:** Click the model name while idle to change the model or thinking level for this session only.

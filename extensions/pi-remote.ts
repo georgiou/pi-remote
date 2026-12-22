@@ -13,7 +13,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_BINDS, DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile,
-  sanitizeMessage, urlHost, type Bridge, type ServerInfo, type ServerOptions,
+  safe, sanitizeMessage, urlHost, type Bridge, type ServerInfo, type ServerOptions,
 } from "./server.ts";
 
 const globalConfigPath = () => join(getAgentDir(), "extensions", "pi-remote.json");
@@ -441,6 +441,7 @@ function attach(bridge: Bridge, server: RemoteServer): void {
   // snapshots, but forward just deltas so streaming stays linear on the wire.
   let inflight: unknown = null;
   const send = (event: Record<string, unknown>) => server.forward(event);
+  const usage = (ctx: ExtensionContext) => safe(() => ctx.getContextUsage()) ?? null;
   // A listener handed across /reload may predate preview support until restarted.
   const unsubscribe = [
     pi.on("session_tree", () => {
@@ -461,7 +462,7 @@ function attach(bridge: Bridge, server: RemoteServer): void {
       server.clearPreviews?.();
       send({ type: "agent", phase: "end" });
     }),
-    pi.on("agent_settled", (_e, current) => send({ type: "agent", phase: "settled", busy: !current.isIdle() })),
+    pi.on("agent_settled", (_e, current) => send({ type: "agent", phase: "settled", busy: !current.isIdle(), usage: usage(current) })),
     pi.on("turn_start", (e) => send({ type: "turn", phase: "start", index: e.turnIndex })),
     pi.on("turn_end", (e) => send({ type: "turn", phase: "end", index: e.turnIndex })),
     pi.on("message_start", ({ message }) => {
@@ -499,11 +500,11 @@ function attach(bridge: Bridge, server: RemoteServer): void {
       send({ type: "tool_end", toolCallId: e.toolCallId, isError: e.isError });
     }),
     pi.on("model_select", (e, current) => send({
-      type: "model", model: `${e.model.provider}/${e.model.id}`, thinkingLevel: current.thinkingLevel ?? null,
+      type: "model", model: `${e.model.provider}/${e.model.id}`, thinkingLevel: current.thinkingLevel ?? null, usage: usage(current),
     })),
     pi.on("thinking_level_select", (e) => send({ type: "thinking", level: e.level })),
     pi.on("session_info_changed", (e) => send({ type: "session_name", name: e.name ?? null })),
-    pi.on("session_compact", (e) => send({ type: "compact", reason: e.reason })),
+    pi.on("session_compact", (e, current) => send({ type: "compact", reason: e.reason, usage: usage(current) })),
   ];
   server.rebind({ ...bridge, inflight: () => inflight, dispose: () => unsubscribe.forEach((off) => off()) });
 }

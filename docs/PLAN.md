@@ -8,6 +8,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ Display pi's context usage below the composer, refreshed after runs, model changes and compaction.
 - ✅ Single Send/Steer/Stop composer action, keyboard shortcuts and a header menu for secondary actions.
 
 ## v0.5.0, pi 1.10.0
