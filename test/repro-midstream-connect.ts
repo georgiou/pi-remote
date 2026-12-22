@@ -570,8 +570,11 @@ async function checkSessionActions(c1: ReturnType<typeof makeClient>, c2: Return
   }
   other.value = "";
   other.listeners.input();
-  const fork = ui.transcript.children.at(-1).children[0].children.at(-1);
-  assert.equal(fork.className, "fork");
+  const prompt = ui.transcript.children.at(-1);
+  assert.equal(prompt.ariaLabel, "You");
+  assert.equal(prompt.querySelector(".label"), undefined);
+  const fork = prompt.querySelector(".fork");
+  assert.ok(fork);
   fork.listeners.click();
   assert.equal(ui["fork-preview"].textContent, "fork this prompt");
   const switching = confirm.listeners.click();
