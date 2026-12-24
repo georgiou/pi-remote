@@ -51,6 +51,23 @@ async function test() {
       await send({ type: 'usage', usage: { tokens: 25000, contextWindow: 100000, percent: 25 } });
       assert.match(await page.locator('#context-usage').innerText(), /Context 25\.0%/);
       assert(await page.isVisible('#context-usage'));
+      await send({ type: 'message_end', message: { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'Checking the layout.' },
+        { type: 'text', text: 'First paragraph.\n\nSecond paragraph.' },
+        { type: 'toolCall', id: 'a', name: 'read', arguments: { path: 'web/index.html' } },
+        { type: 'toolCall', id: 'b', name: 'bash', arguments: { command: 'git diff' } },
+      ] } });
+      const lines = await page.locator('.assistant:has(.thinking:not([hidden])) :is(summary, p), .tool summary').evaluateAll(els => els.map(el => {
+        const { x, y, height } = el.getBoundingClientRect();
+        return { x, center: y + height / 2, lineHeight: getComputedStyle(el).lineHeight };
+      }));
+      assert.equal(lines.length, 5);
+      const spacing = lines[2].center - lines[1].center;
+      for (const [i, line] of lines.entries()) {
+        assert.equal(line.x, lines[1].x, 'disclosure markers align with paragraphs');
+        assert.equal(line.lineHeight, lines[1].lineHeight);
+        assert.equal(line.center, lines[0].center + i * spacing, 'thinking and tools use paragraph spacing');
+      }
       await send({ type: 'custom', entries: [{ kind: 'custom', id: 'ci', customType: 'build-report',
         content: '**Checks passed.** All 24 tests passed on `main`. <img src=x>' }] });
       await send({ type: 'subagents', fleet: { totalActive: 2, entries: [

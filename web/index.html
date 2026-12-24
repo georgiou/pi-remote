@@ -120,17 +120,19 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 .msg .body p { margin: 4px 0; }
 .msg .body h1, .msg .body h2, .msg .body h3, .msg .body h4 { margin: 8px 0 4px; font-size: 1em; }
 .msg .body ul { margin: 4px 0; padding-left: 20px; }
-details.thinking { color: var(--dim); font-size: 12.5px; margin: 2px 0; }
-details.thinking summary { cursor: pointer; user-select: none; }
-details.thinking pre { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; background: var(--bg); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
-details.tool { flex: none; border-radius: 8px; padding-left: 12px; font-family: var(--mono); font-size: 12.5px; }
-details.tool[open], details.tool:hover { background: var(--panel); }
-details.tool[open] { padding-bottom: 8px; padding-right: 10px; }
-details.tool summary { cursor: pointer; color: var(--tool); list-style: none; overflow-wrap: anywhere; padding: 4px 0; }
-details.tool summary::-webkit-details-marker { display: none; }
-@media (pointer: coarse) { details.tool summary { padding-block: 8px; } }
-details.tool summary::before { content: "▸ "; }
-details.tool[open] summary::before { content: "▾ "; }
+/* The transcript gap already separates rows. Only add paragraph spacing inside a message. */
+.msg.assistant .text > p:first-child { margin-top: 0; }
+.msg.assistant .text > p:last-child { margin-bottom: 0; }
+details.thinking:not([hidden]) + .text:not(:empty) { margin-top: 4px; }
+/* Keep the parent line height and use the gap for a full-row tap target. */
+details.thinking, details.tool { font-size: 12.5px; line-height: 1lh; }
+details.thinking summary, details.tool summary { cursor: pointer; padding-block: 2px; margin-block: -2px; }
+details.thinking { color: var(--dim); }
+details.thinking summary { user-select: none; }
+details.thinking pre { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; margin: 4px 0 0; }
+details.tool { flex: none; border-radius: 4px; font-family: var(--mono); }
+details.tool[open], details.tool:hover { background: var(--panel); box-shadow: 0 0 0 3px var(--panel); }
+details.tool summary { color: var(--tool); overflow-wrap: anywhere; }
 details.tool.error summary { color: var(--err); }
 details.tool.live summary::after { content: " · live"; color: var(--ok); }
 details.tool .args, details.tool .result { white-space: pre-wrap; word-break: break-word; color: var(--dim); margin-top: 4px; max-height: 300px; overflow-y: auto; }
