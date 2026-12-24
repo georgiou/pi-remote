@@ -50,9 +50,17 @@ async function test() {
       await send({ type: 'agent', phase: 'start' });
       await send({ type: 'custom', entries: [{ kind: 'custom', id: 'ci', customType: 'build-report',
         content: '**Checks passed.** All 24 tests passed on `main`. <img src=x>' }] });
+      await send({ type: 'subagents', fleet: { totalActive: 2, entries: [
+        { agent: 'scout', activity: 'Inspecting authentication · read', model: 'demo/test', tokens: 5310 },
+        { agent: 'worker', activity: 'Updating <script> · edit', model: 'demo/test', tokens: 1200 },
+      ] } });
       assert.equal(await page.locator('.custom .label').innerText(), 'build-report');
       assert.equal(await page.locator('.custom strong').innerText(), 'Checks passed.');
-      assert.equal(await page.locator('.custom img').count(), 0);
+      assert.equal(await page.locator('.custom img, #fleet script').count(), 0);
+      assert.match(await page.locator('#fleet-count').innerText(), /2 active subagents/);
+      await page.click('#fleet summary');
+      assert.match(await page.locator('#fleet-rows').innerText(), /Updating <script>/);
+      await page.waitForFunction(() => document.querySelector('.custom').getBoundingClientRect().bottom <= document.querySelector('#composer').getBoundingClientRect().top);
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
     };
     const link = i => '#agent-' + sessions[i].id;
@@ -74,12 +82,14 @@ async function test() {
     assert.match(await page.locator('#sessions summary').first().innerText(), /Pinned/);
     await snap('dashboard');
     await open(0);
+    assert(!await page.isVisible('#fleet'));
     await showExtensions();
     await snap('extensions');
     await page.fill('#input', 'private draft');
     await page.evaluate(() => { document.getElementById('transcript').scrollTop = 210; });
     await snap('sidebar');
     await open(1);
+    assert(!await page.isVisible('#fleet'));
     assert.equal(await page.locator('.custom').count(), 0);
     assert.equal(await page.inputValue('#input'), '');
     await page.fill('#input', 'another draft');
@@ -103,6 +113,8 @@ async function test() {
     await snap('mobile');
     await showExtensions();
     await snap('mobile-extensions');
+    await send({ type: 'subagents', fleet: null });
+    assert(!await page.isVisible('#fleet'));
     assert.equal(await page.inputValue('#input'), 'another draft');
     await page.click('#nav-toggle');
     await page.click('#nav-home');

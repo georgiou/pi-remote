@@ -26,6 +26,7 @@ import { createServer, type IncomingMessage as HttpRequest, type Server } from "
 import type { Http2ServerRequest } from "node:http2";
 import type { HubLink } from "./hub.ts";
 import { customEntry, sanitizeMessage } from "./transcript.ts";
+import { watchSubagents, type Fleet } from "./subagents.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
@@ -317,6 +318,8 @@ export class RemoteServer {
   private previewTimer?: NodeJS.Timeout;
   private customTimer?: NodeJS.Timeout;
   private customLeaf: string | null = null;
+  private fleet: Fleet = null;
+  private subagents?: ReturnType<typeof watchSubagents>;
   // Target for browser actions. A branch switch does not change pi's session ID.
   private viewId = randomUUID();
   private changingModel = false;
@@ -595,15 +598,29 @@ export class RemoteServer {
   // message hooks. Use one cheap leaf check per watched view, not per tab.
   private startWatching(): void {
     if (this.customTimer || !this.clients.size || !this.bridge) return;
-    const { ctx } = this.bridge;
+    const { ctx, pi } = this.bridge;
     this.customLeaf = safe(() => ctx.sessionManager.getLeafEntry()?.id) ?? null;
     this.customTimer = setInterval(() => safe(() => this.syncCustom()), 1000).unref();
+    if (pi.events) {
+      this.subagents = safe(() => watchSubagents(pi.events, ctx.sessionManager.getSessionId(), fleet => {
+        if (JSON.stringify(this.fleet) === JSON.stringify(fleet)) return;
+        this.fleet = fleet;
+        this.forward({ type: "subagents", fleet });
+      }));
+    }
   }
 
   private stopWatching(): void {
     clearInterval(this.customTimer);
     this.customTimer = undefined;
     this.customLeaf = null;
+    this.subagents?.dispose();
+    this.subagents = undefined;
+    this.fleet = null;
+  }
+
+  subagentActivity(toolName: string): void {
+    if (toolName === "subagent" || toolName === "subagent_workflow") this.subagents?.refresh();
   }
 
   syncCustom(): void {
@@ -748,6 +765,7 @@ export class RemoteServer {
       // Pi's context estimator itself walks and projects the full branch.
       usage: older ? this.usageCache ?? null : this.contextUsage(ctx),
       older,
+      fleet: this.fleet,
       toolPreviews: Array.from(this.previews, ([toolCallId, slot]) => ({ toolCallId, text: slot.sent })).filter((p) => p.text),
       // Dispatchable slash commands for the web composer's dropdown.
       commands: [...SESSION_COMMANDS, ...pi.getCommands()

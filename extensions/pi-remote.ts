@@ -565,16 +565,19 @@ function attach(bridge: Bridge, server: RemoteServer): void {
     }),
     pi.on("tool_execution_start", (e) => {
       if (e.parentToolCallId) return;
+      server.subagentActivity?.(e.toolName);
       send({ type: "tool_start", toolCallId: e.toolCallId, toolName: e.toolName,
         args: server.hasViewers === false ? undefined : toolArguments(e.args) });
     }),
     pi.on("tool_execution_update", (e) => {
       // Nested tools report privately to their caller, not to the transcript.
       if (e.parentToolCallId) return;
+      server.subagentActivity?.(e.toolName);
       server.preview?.(e.toolCallId, e.partialResult);
     }),
     pi.on("tool_execution_end", (e) => {
       if (e.parentToolCallId) return;
+      server.subagentActivity?.(e.toolName);
       server.clearPreviews?.(e.toolCallId);
       send({ type: "tool_end", toolCallId: e.toolCallId, isError: e.isError });
     }),

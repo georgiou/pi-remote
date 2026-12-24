@@ -154,6 +154,13 @@ code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-fa
 #composer .row { max-width: 900px; margin: 0 auto; display: flex; align-items: flex-end; background: var(--bg); border: 1px solid var(--border); border-radius: 24px; padding: 5px; }
 #context-usage { max-width: 900px; margin: 5px auto 0; text-align: right; font: 12px/1.4 var(--mono); color: var(--dim); }
 #composer .row:focus-within { border-color: var(--accent); }
+#fleet { max-width: 900px; margin: -4px auto 6px; font-size: 13px; }
+#fleet summary { cursor: pointer; color: var(--tool); padding: 5px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#fleet-names { color: var(--text); margin-left: 10px; }
+#fleet[open] #fleet-names { display: none; }
+#fleet-rows { max-height: min(25dvh, 240px); overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+#fleet-rows > div { border-top: 1px solid var(--border); padding: 5px 0; }
+#fleet-rows small { display: block; font-size: 12px; color: #97a5b6; }
 #btn-send { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
 #btn-send svg { width: 22px; height: 22px; }
 #btn-send:not(.abort) rect, #btn-send.abort path { display: none; }
@@ -239,6 +246,10 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
 <div id="composer">
   <div id="toast" role="status"></div>
   <div id="cmd-list" hidden></div>
+  <details id="fleet" hidden>
+    <summary id="fleet-toggle"><span id="fleet-count" aria-live="polite"></span><span id="fleet-names"></span></summary>
+    <div id="fleet-rows"></div>
+  </details>
   <button id="btn-restore" hidden>Restore draft from this session</button>
   <div class="row">
     <textarea id="input" rows="1" aria-label="Message" placeholder="Send a message or /command…" title="Enter to send, Shift+Enter for newline, Ctrl+Enter for follow-up, Esc to stop"></textarea>
@@ -404,6 +415,7 @@ function setConnection(status) {
     hideCmdList();
     $("clients").hidden = true;
     $("clients").open = false;
+    showFleet(null);
   }
   $("connection").textContent = status;
   $("connection").hidden = connected;
@@ -428,6 +440,46 @@ function shortModel(model) {
   if (tail.length && tail.length <= 38) return "…/" + tail.join("");
   return id.slice(0, 11).join("") + "…" + id.slice(-28).join("");
 }
+// Measure before native <details> expands and shrinks the transcript.
+$("fleet-toggle").addEventListener("click", () => {
+  if (atBottom()) requestAnimationFrame(pinBottom);
+});
+function showFleet(fleet) {
+  const panel = $("fleet"), rows = $("fleet-rows"), count = $("fleet-count");
+  const scroll = rows.scrollTop;
+  const total = fleet?.totalActive || 0;
+  panel.hidden = !total;
+  rows.textContent = "";
+  if (!total) {
+    panel.open = false;
+    count.textContent = $("fleet-names").textContent = "";
+    return;
+  }
+  const label = `${total} active subagent${total === 1 ? "" : "s"}`;
+  if (count.textContent !== label) count.textContent = label;
+  $("fleet-names").textContent = fleet.entries.map(e => e.agent).join(" · ");
+  for (const item of fleet.entries) {
+    const row = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = [item.agent, item.role].filter(Boolean).join(" · ");
+    row.appendChild(name);
+    if (item.activity) row.appendChild(document.createTextNode(" — " + item.activity));
+    const stats = [item.model, item.tokens && `${item.tokens.toLocaleString()} tokens`].filter(Boolean);
+    if (stats.length) {
+      const detail = document.createElement("small");
+      detail.textContent = stats.join(" · ");
+      row.appendChild(detail);
+    }
+    rows.appendChild(row);
+  }
+  if (total > fleet.entries.length) {
+    const more = document.createElement("small");
+    more.textContent = `+${total - fleet.entries.length} more active`;
+    rows.appendChild(more);
+  }
+  if (scroll) rows.scrollTop = scroll;
+}
+
 function showUsage(usage) {
   const line = $("context-usage");
   line.hidden = !usage?.contextWindow;
@@ -831,7 +883,10 @@ function textOf(content) {
 function toolTitle(name, args) {
   const path = args.path || args.file_path;
   let label = args.command || path || args.url || args.pattern || args.query || args.text;
-  if (name === "edit" && path && Array.isArray(args.edits)) {
+  if (name === "subagent" || name === "subagent_workflow") {
+    label = [args.agent, args.label || args.task || args.workflow].filter(v => typeof v === "string").join(" · ");
+    if (!label && Array.isArray(args.tasks)) label = `${args.tasks.length} tasks`;
+  } else if (name === "edit" && path && Array.isArray(args.edits)) {
     const n = args.edits.length;
     label = `${path} (${n} ${n === 1 ? "change" : "changes"})`;
   } else if (name === "read" && path && (args.offset || args.limit)) {
@@ -1117,7 +1172,8 @@ function renderSnapshot(s, reason) {
     }
   }
   cancelHistory();
-  const { entries, older, toolPreviews, ...meta } = s;
+  const { entries, older, toolPreviews, fleet, ...meta } = s;
+  showFleet(fleet);
   olderCursor = older;
   transcript.textContent = "";
   btnOlder.hidden = !older;
@@ -1249,11 +1305,14 @@ function onMsg(d) {
   // Measure before changing the composer height or appending a tall message.
   const follow = (d.type === "message_start" || d.type === "message_end" ||
     d.type === "tool_start" || d.type === "command" || d.type === "web_status" ||
-    d.type === "custom") && atBottom();
+    d.type === "custom" || d.type === "subagents") && atBottom();
   if (d.usage !== undefined) showUsage(d.usage);
   switch (d.type) {
     case "custom":
       renderEntries(d.entries, livePage);
+      break;
+    case "subagents":
+      showFleet(d.fleet);
       break;
     case "message_start": {
       const m = d.message || {};

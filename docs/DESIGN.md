@@ -75,7 +75,7 @@ tmux → pi TUI process
 - `start()`: one `node:http` server per bound address, **all on the same port** (a server can only bind one address); fallback `port..port+10` rolls back the whole set and retries the next port; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
 - Bind resolution: literal v4/v6 → that address; `0.0.0.0`/`::` → that wildcard; `tailscale` → detected v4 + v6 (v4 first); default → `127.0.0.1` + `::1` (loopback both stacks, **even when Tailscale is present**).
 - `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`). The in-flight assistant message (if any, from `bridge.inflight`) is appended as a `streaming` entry — it is not in `getBranch()` yet (pi commits at `message_end`), and without it a client connecting mid-stream would miss the current message entirely (its `message_start` was already broadcast; deltas alone are orphaned).
-- `extensions/transcript.ts` defines the shared projection for live and saved messages. Only an active SSE audience starts the custom-message check, shared by all tabs watching a session.
+- `extensions/transcript.ts` defines the shared projection for live and saved messages. `extensions/subagents.ts` consumes the optional pi-subagents fleet API. Only an active SSE audience starts the custom-message check and fleet subscription; they are shared by all tabs watching a session.
 - `handleModel()`: resolve the requested provider and model ID against the current session's choices, validate the requested level with pi's host-provided `getSupportedThinkingLevels`, then use `pi.setModel` and/or `pi.setThinkingLevel`. Neither setter writes global settings.
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
@@ -123,6 +123,7 @@ Single file, no CDN, no framework.
   "clientLimit": 5,
   "older": "…" | null,                   // opaque cursor; null at the root
   "toolPreviews": [{ "toolCallId": "…", "text": "…" }], // last published previews
+  "fleet": { "totalActive": 1, "entries": [{ "agent": "scout", "role": "…", "activity": "…", "model": "…", "tokens": 100 }] } | null,
   "sessionId": "…", "sessionFile": "…" | null, "sessionName": "…" | null,
   "cwd": "/abs/path",
   "model": "provider/modelId" | null,     // custom providers may have URL-style ids
@@ -153,6 +154,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 |---|---|---|
 | `clients` | `clients`, `clientLimit` (as in snapshot) | stream opened, closed or dropped |
 | `custom` | `entries` (chronological `kind: custom` rows as in snapshot) | newly committed, displayed custom messages |
+| `subagents` | `fleet` (replacement summary or null) | pi-subagents RPC v1 fleet change |
 | `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only), `forkId?` (live user row) | `message_start` or first observed assistant partial if start missed |
 | `message_delta` | `event: { type: "text_delta"\|"thinking_delta", delta }` | `message_update` (delta-bearing only) |
 | `message_end` | `message` (sanitized) | `message_end` |
@@ -171,6 +173,8 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `session_changed` | `reason` (`new`/`resume`/`fork`/`reload`/`tree`/`sync`), `snapshot` | extension (on rebind or branch navigation) |
 
 **Extension messages.** Only `custom_message` or `role: custom` with `display === true` may produce `kind: custom`. Never send `pi.appendEntry()` data, raw custom message hooks or extension renderers. While watching, compare the session leaf once per second, before the next message starts and before adding another viewer. Follow new parent links back to the previous leaf, never the whole branch. On a discontinuity or more than 100 new entries refresh the current page (`sync`). The type is a compact text label and content uses the same DOM-only Markdown renderer as assistant text.
+
+**Subagents.** On first stream, subscribe to `subagents:rpc:v1:ready` and issue `ping` on `subagents:rpc:v1:request` via `pi.events`. Require matching pi session ID and `fleetStatus.version === 1`. Subscribe before the first untargeted `status` read. Background `subagent:{jobs-changed,async-started,async-complete,child-status,process-terminal}` events and foreground `subagent` / `subagent_workflow` tool activity invalidate status. Coalesce over 250 ms with one outstanding read and a trailing refresh; use per-request UUID replies with a four-second timeout. Send at most 16 display rows (only `agent` required) and the total count. No status text, run IDs, raw snapshots, files, management operations or browser-selected RPC calls. No periodic job polling. `fleet` is null until available, on failure, when inactive or without viewers. No subagent requests from dashboard polling. Clear timers, pending replies, listeners and cached data on last disconnect, view change or detach.
 
 The composer displays pi's snapshot `usage` and refreshes it from events carrying the same field. Null hides the line; null `tokens` or `percent` after compaction display as `?`.
 
@@ -281,4 +285,4 @@ The hub assigns a fresh opaque ID per connection. Only a planned handoff can res
 |---|---|
 | Off (default) | Registration of 1 command + 4 flags + 2 lifecycle handlers. No sockets, timers, or files touched. |
 | On, 0 browsers | One idle `node:http` server per bound address (default: 2 — loopback v4 + v6; `tailscale`: 1–2). `forward()` early-returns before JSON serialization. |
-| On, N≤5 browsers | 20 s pings; assistant deltas; one page per connect/reconnect or explicit history fetch; ≤4 tool preview batches/s across all tools, one shared leaf check/s |
+| On, N≤5 browsers | 20 s pings; assistant deltas; one page per connect/reconnect or explicit history fetch; ≤4 tool preview batches/s across all tools, one shared leaf check/s, event-driven optional fleet reads |

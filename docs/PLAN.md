@@ -8,7 +8,8 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
-- ✅ Render displayed native extension messages live and in history. Filter private details, hidden messages, nested tool calls and non-display content. Show tool duration.
+- ✅ Render displayed native extension messages live and in history. Filter private details, hidden messages, nested tool calls and non-display content. Show tool duration and concise subagent call summaries.
+- ✅ Optional read-only pi-subagents monitor above the composer. Uses the existing v1 fleet API over `pi.events` only while someone is watching. Real pi custom command and idle fleet RPC verified; active jobs tested with synthetic events and desktop/mobile Chromium, no model calls.
 
 - ✅ Recover from stale management keys, recheck the launcher's Node path during worker replacement, list and revoke manual pairings, and roll back failed listener changes.
 - ✅ Bound sidebar navigation state, recover from socket directory replacement, and share context projections across viewers without computing event updates for unwatched agents.

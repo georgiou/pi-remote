@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import net from "node:net";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -176,13 +177,44 @@ function sseFrames(res: Response) {
 
 async function checkExtensions() {
   const { bridge } = makeBridge();
+  const bus = new EventEmitter();
+  const rpc = "subagents:rpc:v1:";
+  const requests: any[] = [];
+  bridge.pi.events = {
+    on(name: string, fn: (...args: any[]) => void) { bus.on(name, fn); return () => bus.off(name, fn); },
+    emit(name: string, data: any) {
+      assert.equal(name, rpc + "request");
+      assert.deepEqual(Object.keys(data).sort(), ["method", "requestId", "version"]);
+      assert(data.version === 1 && ["ping", "status"].includes(data.method));
+      requests.push(data);
+    },
+  };
+  const reply = (request: any, data: any) => bus.emit(`${rpc}reply:${request.requestId}`, { ...request, success: true, data });
   const server = new RemoteServer(bridge, { port: BASE_PORT + 630, bind: "127.0.0.1" });
   const { port, token } = await server.start();
   const stream = async () => sseFrames(await fetch(`http://127.0.0.1:${port}/api/stream?t=${token}`));
   const sm = bridge.ctx.sessionManager;
+  const ready = { session: { sessionId: sm.getSessionId() }, capabilities: { fleetStatus: { version: 1 } } };
+  const fleet = { version: 1, totalActive: 2, entries: [{ agent: "reviewer", activity: "checking\nlinks", tokens: { total: 34 },
+    runId: "secret", details: "secret", model: { headers: "secret" } }] };
   try {
+    server.snapshot();
+    assert.equal(requests.length, 0, "no RPC for unwatched sessions or HTTP snapshots");
     const a = await stream();
-    assert.equal((await a.next()).event, "hello");
+    assert.equal((await a.next()).data.fleet, null);
+    assert.equal(requests[0].method, "ping");
+    reply(requests[0], { ...ready, session: { sessionId: "another-session" } });
+    assert.equal(bus.listenerCount("subagent:jobs-changed"), 0);
+    bus.emit(rpc + "ready", ready);
+    assert.equal(bus.listenerCount("subagent:jobs-changed"), 1);
+    assert(await waitFor(() => requests.length === 2, 2000));
+    assert.equal(requests[1].method, "status");
+    for (let i = 0; i < 50; i++) bus.emit("subagent:jobs-changed", { version: 1 });
+    reply(requests[1], { fleet, text: "secret", asyncSnapshot: { sessionFile: "secret" } });
+    const first = (await a.next()).data;
+    assert.deepEqual(first, { type: "subagents", fleet: { totalActive: 2, entries: [{ agent: "reviewer", activity: "checking links", tokens: 34 }] } });
+    assert(await waitFor(() => requests.length === 3, 2000), "one trailing read for changes during RPC");
+    reply(requests[2], { fleet }); // identical projection: no duplicate frame
     const entries = [sm.getLeafEntry()];
     sm.getLeafEntry = () => entries.at(-1);
     sm.getEntry = (id: string) => entries.find(e => e.id === id);
@@ -201,8 +233,21 @@ async function checkExtensions() {
     assert.equal(batch.type, "custom");
     assert.deepEqual(batch.entries.map((e: any) => e.customType), ["build", "test"]);
     assert.deepEqual(hello.entries.slice(-2), batch.entries);
+    assert.equal(hello.fleet.totalActive, 2);
     assert(!JSON.stringify(hello).includes("secret"));
     assert.equal((await a.next()).data.type, "clients");
+    assert.equal(requests.length, 3, "one watcher across both browsers");
+    server.subagentActivity("subagent_workflow");
+    assert(await waitFor(() => requests.length === 4, 2000));
+    reply(requests[3], { fleet: { version: 1, totalActive: 0, entries: [] } });
+    for (const client of [a, b]) assert.deepEqual((await client.next()).data, { type: "subagents", fleet: null });
+    bus.emit("subagent:child-status", {});
+    assert(await waitFor(() => requests.length === 5, 2000));
+    server.refresh("tree");
+    assert.equal(reply(requests[4], { fleet }), false, "expired view unsubscribed before stale reply");
+    for (const client of [a, b]) assert.equal((await client.next()).data.reason, "tree");
+    assert.equal(requests[5].method, "ping");
+    reply(requests[5], ready);
     for (let i = 0; i < 101; i++) append({ type: "custom_message", display: true, content: String(i) });
     server.syncCustom();
     const bulk = (await a.next()).data;
@@ -211,7 +256,7 @@ async function checkExtensions() {
     assert.equal(bulk.snapshot.entries.at(-1).content, "100");
     await a.cancel();
     await b.cancel();
-    assert(await waitFor(() => !server.hasViewers, 1000));
+    assert(await waitFor(() => bus.eventNames().length === 0, 1000), "no subscriptions after last disconnect");
     assert.equal((server as any).customTimer, undefined);
   } finally { await server.stop(); }
 }

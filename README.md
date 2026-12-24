@@ -111,6 +111,8 @@ Up to five browser clients can view each agent at once. A disconnected tab retri
 
 Messages that extensions send with `pi.sendMessage({ display: true, … })` appear in the transcript with their type and formatted text. Idle commands can take about a second to appear. Hidden messages, private extension entries and arbitrary result metadata aren't forwarded. **Displayed text and tool arguments are still visible** to anyone with browser access. Terminal-only widgets, custom renderers and prompts stay in pi.
 
+If you use [pi-subagents](https://github.com/nicobailon/pi-subagents) with its v1 fleet API, the current session shows a collapsible **active subagents** row above the composer. Expand it for each child's name, activity, model and token count when available. It disappears when there's no active work. This panel is read-only; it doesn't open child transcripts or expose RPC controls. No extra configuration or integration package is needed.
+
 When upgrading a running older listener, use `/web stop`, `/reload` and `/web` once to load the new message filtering and extension support. For a background hub, also use `/web hub restart` to serve the updated browser UI, then refresh the page.
 
 ## Tailscale access

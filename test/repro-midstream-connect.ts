@@ -269,7 +269,7 @@ function makeClient(token: string, base: string, html: string, name = "") {
   for (const id of [
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
-    "clients", "client-count", "client-list", "btn-older", "context-usage",
+    "clients", "client-count", "client-list", "btn-older", "context-usage", "fleet", "fleet-rows", "fleet-count", "fleet-names", "fleet-toggle",
     "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",
     "thinking-select", "model-apply", "model-cancel", "model-note", "btn-rename", "btn-new", "cwd",
     "session-dialog", "session-title", "session-hint", "name-field", "session-name", "fork-field", "fork-select",
