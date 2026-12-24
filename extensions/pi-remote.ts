@@ -8,12 +8,13 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { DEFAULT_PAIRING, HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, resolveHubBind, resolveHubToken, type HubAction } from "./hub.ts";
 import { launchHub, manageHub, ManagementAuthError } from "./background.ts";
+import { sanitizeMessage, toolArguments } from "./transcript.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_BINDS, DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile,
-  safe, sanitizeMessage, urlHost, type Bridge, type HubOptions, type ServerInfo, type ServerOptions,
+  safe, urlHost, type Bridge, type HubOptions, type ServerInfo, type ServerOptions,
 } from "./server.ts";
 
 const globalConfigPath = () => join(getAgentDir(), "extensions", "pi-remote.json");
@@ -528,16 +529,23 @@ function attach(bridge: Bridge, server: RemoteServer): void {
     pi.on("turn_start", (e) => send({ type: "turn", phase: "start", index: e.turnIndex })),
     pi.on("turn_end", (e) => send({ type: "turn", phase: "end", index: e.turnIndex })),
     pi.on("message_start", ({ message }) => {
+      // Custom messages, including idle sends without hooks, have one source:
+      // committed display entries. Flush these before the next transcript row.
+      server.syncCustom?.();
       if (message.role === "assistant") inflight = message;
       const origin = message.role === "user" ? source : undefined;
       if (message.role === "user") source = undefined;
+      if (server.hasViewers === false) return;
+      const visible = sanitizeMessage(message);
+      if (!visible) return;
       const forkId = message.role === "user" ? server.liveUserId?.(message) : undefined;
-      send({ type: "message_start", message: sanitizeMessage(message), source: origin, forkId });
+      send({ type: "message_start", message: visible, source: origin, forkId });
     }),
     pi.on("message_update", ({ message, assistantMessageEvent: ev }) => {
       if (message.role !== "assistant") return;
       const missedStart = !inflight;
       inflight = message;
+      if (server.hasViewers === false) return;
       if (missedStart) {
         // /web was started mid-response. The partial includes this delta.
         send({ type: "message_start", message: sanitizeMessage(message) });
@@ -548,16 +556,25 @@ function attach(bridge: Bridge, server: RemoteServer): void {
     pi.on("message_end", ({ message }) => {
       if (message.role === "assistant") inflight = null;
       if (message.role === "toolResult") server.clearPreviews?.(message.toolCallId);
-      send({ type: "message_end", message: sanitizeMessage(message) });
+      // An unwatched session still invalidates usage and tracks the dashboard
+      // outcome. Don't project potentially large tool inputs and outputs for it.
+      const visible = server.hasViewers !== false ? sanitizeMessage(message) : message.role === "assistant"
+        ? { role: message.role, stopReason: message.stopReason, errorMessage: message.errorMessage }
+        : { role: message.role };
+      if (visible) send({ type: "message_end", message: visible });
     }),
-    pi.on("tool_execution_start", (e) => send({
-      type: "tool_start", toolCallId: e.toolCallId, toolName: e.toolName, args: e.args,
-    })),
+    pi.on("tool_execution_start", (e) => {
+      if (e.parentToolCallId) return;
+      send({ type: "tool_start", toolCallId: e.toolCallId, toolName: e.toolName,
+        args: server.hasViewers === false ? undefined : toolArguments(e.args) });
+    }),
     pi.on("tool_execution_update", (e) => {
       // Nested tools report privately to their caller, not to the transcript.
-      if (!e.parentToolCallId) server.preview?.(e.toolCallId, e.partialResult);
+      if (e.parentToolCallId) return;
+      server.preview?.(e.toolCallId, e.partialResult);
     }),
     pi.on("tool_execution_end", (e) => {
+      if (e.parentToolCallId) return;
       server.clearPreviews?.(e.toolCallId);
       send({ type: "tool_end", toolCallId: e.toolCallId, isError: e.isError });
     }),

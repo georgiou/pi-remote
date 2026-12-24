@@ -75,6 +75,7 @@ tmux → pi TUI process
 - `start()`: one `node:http` server per bound address, **all on the same port** (a server can only bind one address); fallback `port..port+10` rolls back the whole set and retries the next port; 20 s SSE ping (unref'd); token = config token (≥8 chars) or `randomBytes(16)` base64url.
 - Bind resolution: literal v4/v6 → that address; `0.0.0.0`/`::` → that wildcard; `tailscale` → detected v4 + v6 (v4 first); default → `127.0.0.1` + `::1` (loopback both stacks, **even when Tailscale is present**).
 - `snapshot()`: session metadata (id, file, name, cwd, `provider/modelId`, thinking level, busy, context usage) + branch entries filtered to `message` / `compaction` / `custom_message(display)` with image payloads replaced by `{type:"image", placeholder:true}` (applied to `message` content *and* `custom` entry content — `stripImages`). The in-flight assistant message (if any, from `bridge.inflight`) is appended as a `streaming` entry — it is not in `getBranch()` yet (pi commits at `message_end`), and without it a client connecting mid-stream would miss the current message entirely (its `message_start` was already broadcast; deltas alone are orphaned).
+- `extensions/transcript.ts` defines the shared projection for live and saved messages. Only an active SSE audience starts the custom-message check, shared by all tabs watching a session.
 - `handleModel()`: resolve the requested provider and model ID against the current session's choices, validate the requested level with pi's host-provided `getSupportedThinkingLevels`, then use `pi.setModel` and/or `pi.setThinkingLevel`. Neither setter writes global settings.
 - `handleMessage()`: mode `send` (409 when busy), `steer`, `followUp` → `pi.sendUserMessage`; 1 MB body cap; TUI notification on success.
 - `checkAuth()`: `?t=` | `Authorization: Bearer` | `x-pi-remote-token`, length check + `timingSafeEqual`.
@@ -132,7 +133,7 @@ Single file, no CDN, no framework.
   "entries": [
     { "kind": "message",    "id": "…", "timestamp": "…", "message": AgentMessage },
     { "kind": "compaction", "id": "…", "timestamp": "…", "summary": "…", "tokensBefore": 0 },
-    { "kind": "custom",     "id": "…", "timestamp": "…", "content": "…" },
+    { "kind": "custom",     "id": "…", "timestamp": "…", "customType": "…", "content": "…" },
     { "kind": "message",    "streaming": true, "message": AgentMessage }  // in-flight, see below
   ]
 }
@@ -140,7 +141,7 @@ Single file, no CDN, no framework.
 
 `hello` and `session_changed.snapshot` include the newest 100 filtered entries in chronological order, plus any in-flight assistant. If a page would start with tool results, walk farther to include the corresponding assistant (hard limit 200 entries). When `older` is present, `usage` uses only a cached result or null to avoid pi's full-branch context projection. Invalidate on run start, message completion and view changes. Settled, model and compaction events refresh once for all viewers, or just invalidate if nobody is subscribed. Direct `GET /api/state` still returns the full branch with `older: null`.
 
-`AgentMessage.content` image items are replaced by `{ "type": "image", "mediaType": "…", "placeholder": true }`. The same stripping is applied to the content of `custom` entries.
+`AgentMessage` here is a display projection, not a raw pi object. User, assistant and tool-result rows carry role, timestamp and content. Assistants retain provider, model, stop reason and error text; tools retain call ID, name, error flag, optional duration in ms and **only** the string `details.diff` for `edit`. Don't forward nested tool events, nested-call records, provider signatures, arbitrary tool details or unknown content blocks. Content is a string or an array of text and image placeholders; only assistant content may include unredacted thinking text and tool calls. Replace image blocks with `{ "type": "image", "mediaType": "…", "placeholder": true }` in messages, displayed custom entries and structured tool arguments. Tool arguments themselves are visible, with a 10,000-value / 32-level copy limit.
 
 An assistant message that is **currently streaming** is not in the session yet (pi commits at `message_end`), and its `message_start` was already broadcast (SSE has no replay) — so a client connecting mid-stream would otherwise miss it entirely. The extension therefore tracks the in-flight partial (`bridge.inflight`) and the snapshot appends it as a final entry flagged `"streaming": true`. The client renders it as a *live* streaming block, so deltas arriving afterwards append to it and `message_end` finalizes it as usual. Node is single-threaded and the tracker update + `forward()` for one event run in the same synchronous stretch, so a given delta reaches a connecting client either in the snapshot or on the stream — never both, never neither (no dupes, no gaps).
 
@@ -151,6 +152,7 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `type` | Fields | Source event |
 |---|---|---|
 | `clients` | `clients`, `clientLimit` (as in snapshot) | stream opened, closed or dropped |
+| `custom` | `entries` (chronological `kind: custom` rows as in snapshot) | newly committed, displayed custom messages |
 | `message_start` | `message` (sanitized AgentMessage), `source?` (`interactive`\|`rpc`\|`extension`, user msgs only), `forkId?` (live user row) | `message_start` or first observed assistant partial if start missed |
 | `message_delta` | `event: { type: "text_delta"\|"thinking_delta", delta }` | `message_update` (delta-bearing only) |
 | `message_end` | `message` (sanitized) | `message_end` |
@@ -166,7 +168,9 @@ Frames: `event: hello` + `data: <snapshot>` on connect; then `event: msg` + `dat
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 chars) | `input` |
 | `command` | `text` (the /cmd line, or `/name`), `source` ("web"), `result?` (plain-text session name or usage) | `POST /api/message` dispatching an extension command or `/name` |
 | `web_status` | `text` (running state, binds and port), `urls: [{base, label?}]` (no tokens) | `showStatus` from terminal or web |
-| `session_changed` | `reason` (`new`/`resume`/`fork`/`reload`/`tree`), `snapshot` | extension (on rebind or branch navigation) |
+| `session_changed` | `reason` (`new`/`resume`/`fork`/`reload`/`tree`/`sync`), `snapshot` | extension (on rebind or branch navigation) |
+
+**Extension messages.** Only `custom_message` or `role: custom` with `display === true` may produce `kind: custom`. Never send `pi.appendEntry()` data, raw custom message hooks or extension renderers. While watching, compare the session leaf once per second, before the next message starts and before adding another viewer. Follow new parent links back to the previous leaf, never the whole branch. On a discontinuity or more than 100 new entries refresh the current page (`sync`). The type is a compact text label and content uses the same DOM-only Markdown renderer as assistant text.
 
 The composer displays pi's snapshot `usage` and refreshes it from events carrying the same field. Null hides the line; null `tokens` or `percent` after compaction display as `?`.
 
@@ -259,6 +263,8 @@ The hub assigns a fresh opaque ID per connection. Only a planned handoff can res
 
 13. **Fresh command context for switches.** `ctx.newSession()` and `ctx.fork(entryId)` exist only in command handlers, not on `session_start` contexts. After HTTP validation, verify `/web` is registered and invoke it programmatically with a one-shot callback holding the validated entry ID, not client-supplied command text. Pi 1.10 dispatches synchronously before its first await. Unclaimed callbacks expire immediately. The callback runs outside the start/stop queue: a replacement awaits `session_shutdown`, which itself waits for that queue. On success, only inspect the rebound server, never the old pi context. Acknowledge only the first replacement view: a second switch or `/tree` before the reply must not transfer the draft to a different branch. A cancelled switch leaves the old view intact.
 
+14. **One committed source for custom messages.** In pi, idle `sendMessage()` can append to the session and notify the terminal without running the extension message hooks. Other deliveries can run those hooks before persistence. Reading committed entries by ID handles both paths, including identical repeated notices. Flush to existing tabs before a joining tab receives its snapshot to avoid duplication. Never monkey-patch pi, read session files or replace the terminal UI.
+
 ## 7. Known limitations
 
 - No image rendering on the web (stripped, placeholder only); no image *upload* from the composer.
@@ -275,4 +281,4 @@ The hub assigns a fresh opaque ID per connection. Only a planned handoff can res
 |---|---|
 | Off (default) | Registration of 1 command + 4 flags + 2 lifecycle handlers. No sockets, timers, or files touched. |
 | On, 0 browsers | One idle `node:http` server per bound address (default: 2 — loopback v4 + v6; `tailscale`: 1–2). `forward()` early-returns before JSON serialization. |
-| On, N≤5 browsers | 20 s pings; assistant deltas; one page per connect/reconnect or explicit history fetch; ≤4 tool preview batches/s across all tools, no preview timer when idle |
+| On, N≤5 browsers | 20 s pings; assistant deltas; one page per connect/reconnect or explicit history fetch; ≤4 tool preview batches/s across all tools, one shared leaf check/s |

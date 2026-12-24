@@ -8,6 +8,8 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ Render displayed native extension messages live and in history. Filter private details, hidden messages, nested tool calls and non-display content. Show tool duration.
+
 - ✅ Recover from stale management keys, recheck the launcher's Node path during worker replacement, list and revoke manual pairings, and roll back failed listener changes.
 - ✅ Bound sidebar navigation state, recover from socket directory replacement, and share context projections across viewers without computing event updates for unwatched agents.
 - ✅ Reclaim disconnected local pairing slots under pressure, reuse active credentials during agent restarts, and upgrade incompatible links on `/reload`. Legacy worker handoffs retain manual pairing.
@@ -107,6 +109,7 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 - ✅ **Slash commands from web** — autocomplete combines `pi.getCommands()` with the three supported session actions. Other built-in TUI commands remain terminal-only.
 - ✅ **Session actions from web** — rename via `pi.setSessionName`, new session and fork via command context. Viewing remains current-session-only.
 - ✅ **Model/thinking control from web** — load scoped or available models on demand, offer supported levels, and apply only to the current session.
+- ⬜ **Visualizations** — investigate existing documented formats; no pi-remote-specific extension protocol or arbitrary HTML.
 - ⬜ **Read-only token** — second token type that enables state/stream but rejects message/abort/stop (for sharing a view).
 - ⬜ **HTTPS via tailscale serve** — document (or one-shot `tailscale serve --bg`) to terminate TLS on the tailnet.
 - ⬜ **`/web token`** — regenerate token at runtime (invalidates existing tabs).
@@ -133,5 +136,5 @@ Done during the visual pass (2026-08-20): one cheap LLM turn via `POST /api/mess
 1. `npx jiti test/smoke.ts` — always (node-level, fake bridge, real HTTP; covers auth/routes/SSE/modes/abort/stop/rebind/tokens). `test/repro-midstream-connect.ts` — same harness class but boots the **real web UI**: mid-stream connect / reconnect regression (in-flight message visibility).
 2. `npx jiti test/hub.ts` — startup policy and cancellation, detached worker, management authentication, Unix socket permissions, authenticated agent links, mandatory dashboard auth, route isolation, SSE and reconnects.
 3. `pi -p "/<cmd>" --no-session -e ./extensions/pi-remote.ts` — extension load + command dispatch with **no LLM call**.
-4. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → rename, start a new session, `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
+4. `make e2e` — tmux `pi --agent-dir <scratch>/agent --offline --approve --web` → auth → `/new` → `/reload` → rename, start a new session, check a native extension's visible and hidden messages, `/web status` and `/web stop` from the browser API. Both the agent and project settings live only in the scratch directory.
 5. Check browser rendering with synthetic events or a saved transcript. Never call a model in tests.

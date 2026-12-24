@@ -174,6 +174,48 @@ function sseFrames(res: Response) {
   return { next: nextFrame, cancel };
 }
 
+async function checkExtensions() {
+  const { bridge } = makeBridge();
+  const server = new RemoteServer(bridge, { port: BASE_PORT + 630, bind: "127.0.0.1" });
+  const { port, token } = await server.start();
+  const stream = async () => sseFrames(await fetch(`http://127.0.0.1:${port}/api/stream?t=${token}`));
+  const sm = bridge.ctx.sessionManager;
+  try {
+    const a = await stream();
+    assert.equal((await a.next()).event, "hello");
+    const entries = [sm.getLeafEntry()];
+    sm.getLeafEntry = () => entries.at(-1);
+    sm.getEntry = (id: string) => entries.find(e => e.id === id);
+    function append(entry: object) {
+      entries.push({ ...entry, id: `custom-${entries.length}`, parentId: entries.at(-1).id, timestamp: "now" });
+    }
+    append({ type: "custom", data: "secret" });
+    append({ type: "custom_message", display: false, content: "secret" });
+    append({ type: "message", message: { role: "custom", display: false, content: "secret" } });
+    append({ type: "custom_message", customType: "build", display: true, content: "ok", details: { token: "secret" } });
+    append({ type: "custom_message", customType: "test", display: true, content: [
+      { type: "text", text: "passed", data: "secret" }, { type: "image", mimeType: "image/png", data: "secret" },
+    ] });
+    const b = await stream(); // pending custom messages belong in b's hello, not another live frame
+    const batch = (await a.next()).data, hello = (await b.next()).data;
+    assert.equal(batch.type, "custom");
+    assert.deepEqual(batch.entries.map((e: any) => e.customType), ["build", "test"]);
+    assert.deepEqual(hello.entries.slice(-2), batch.entries);
+    assert(!JSON.stringify(hello).includes("secret"));
+    assert.equal((await a.next()).data.type, "clients");
+    for (let i = 0; i < 101; i++) append({ type: "custom_message", display: true, content: String(i) });
+    server.syncCustom();
+    const bulk = (await a.next()).data;
+    assert.equal(bulk.reason, "sync");
+    assert.equal(bulk.snapshot.entries.length, 100);
+    assert.equal(bulk.snapshot.entries.at(-1).content, "100");
+    await a.cancel();
+    await b.cancel();
+    assert(await waitFor(() => !server.hasViewers, 1000));
+    assert.equal((server as any).customTimer, undefined);
+  } finally { await server.stop(); }
+}
+
 async function checkHistoryAndPreviews() {
   const { bridge } = makeBridge();
   const rows = new Map<string, any>();
@@ -436,6 +478,22 @@ async function main() {
   }) as any;
   assert.equal(s.content[1].placeholder, true);
   assert.equal(s.content[1].data, undefined);
+  const details = { diff: "-red\n+green", token: "secret", raw: { type: "image", data: "secret" } };
+  const tool = { role: "toolResult", toolCallId: "r", content: "done", details, nestedCalls: { calls: ["secret"] }, durationMs: 1200 };
+  const edit = sanitizeMessage({ ...tool, toolName: "edit" });
+  assert.deepEqual(edit?.details, { diff: details.diff });
+  assert(!JSON.stringify(edit).includes("secret"));
+  assert.equal(sanitizeMessage({ ...tool, toolName: "plugin" })?.details, undefined);
+  assert.equal(sanitizeMessage({ role: "custom", display: false, content: "secret" }), undefined);
+  const projected = sanitizeMessage({ role: "assistant", details, content: [
+    { type: "text", text: "hello", textSignature: "secret" },
+    { type: "thinking", thinking: "visible", thinkingSignature: "secret" },
+    { type: "thinking", thinking: "secret", redacted: true },
+    { type: "toolCall", name: "test", id: "abc", arguments: { inputs: [details.raw] }, thoughtSignature: "secret" },
+    { type: "plugin-only", data: "secret" },
+  ] });
+  assert.doesNotMatch(JSON.stringify(projected), /secret/);
+  assert.match(JSON.stringify(projected), /visible.*placeholder/);
 
   // --- unit: live detector returns {} or a CGNAT v4 (100.64.0.0/10)
   const ts = detectTailscaleIps();
@@ -531,6 +589,7 @@ async function main() {
   assert.ok(bad.error);
   assert.deepEqual(bad.value, {});
 
+  await checkExtensions();
   await checkHistoryAndPreviews();
   await checkModels();
   await checkSessionActions();
@@ -566,6 +625,7 @@ async function main() {
   assert.equal(assistantEntry.message.content[1].placeholder, true, "images stripped in snapshot");
   const customEntry = state.body.entries[3];
   assert.equal(customEntry.kind, "custom");
+  assert.equal(customEntry.customType, "test");
   assert.deepEqual(
     customEntry.content[1],
     { type: "image", mediaType: "image/png", placeholder: true },

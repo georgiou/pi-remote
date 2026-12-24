@@ -107,6 +107,12 @@ If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separat
 
 Up to five browser clients can view each agent at once. A disconnected tab retries automatically. If you restart a standalone server with a random token, get a fresh link with `/web status`.
 
+### Other pi extensions
+
+Messages that extensions send with `pi.sendMessage({ display: true, … })` appear in the transcript with their type and formatted text. Idle commands can take about a second to appear. Hidden messages, private extension entries and arbitrary result metadata aren't forwarded. **Displayed text and tool arguments are still visible** to anyone with browser access. Terminal-only widgets, custom renderers and prompts stay in pi.
+
+When upgrading a running older listener, use `/web stop`, `/reload` and `/web` once to load the new message filtering and extension support. For a background hub, also use `/web hub restart` to serve the updated browser UI, then refresh the page.
+
 ## Tailscale access
 
 For access from another device on your tailnet, run this in a shell on the machine hosting pi:

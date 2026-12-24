@@ -44,6 +44,17 @@ async function test() {
       };
     }, sessions);
     const snap = async name => { if (process.env.PIR_SCREENSHOTS) await page.screenshot({ path: join(process.env.PIR_SCREENSHOTS, name + '.png') }); };
+    const send = data => page.evaluate(msg => [...window.streams][0].dispatchEvent(new MessageEvent('msg', { data: JSON.stringify(msg) })), data);
+    const showExtensions = async () => {
+      await page.locator('#transcript').evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await send({ type: 'agent', phase: 'start' });
+      await send({ type: 'custom', entries: [{ kind: 'custom', id: 'ci', customType: 'build-report',
+        content: '**Checks passed.** All 24 tests passed on `main`. <img src=x>' }] });
+      assert.equal(await page.locator('.custom .label').innerText(), 'build-report');
+      assert.equal(await page.locator('.custom strong').innerText(), 'Checks passed.');
+      assert.equal(await page.locator('.custom img').count(), 0);
+      assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    };
     const link = i => '#agent-' + sessions[i].id;
     const open = async i => {
       await page.click(link(i));
@@ -63,10 +74,13 @@ async function test() {
     assert.match(await page.locator('#sessions summary').first().innerText(), /Pinned/);
     await snap('dashboard');
     await open(0);
+    await showExtensions();
+    await snap('extensions');
     await page.fill('#input', 'private draft');
     await page.evaluate(() => { document.getElementById('transcript').scrollTop = 210; });
     await snap('sidebar');
     await open(1);
+    assert.equal(await page.locator('.custom').count(), 0);
     assert.equal(await page.inputValue('#input'), '');
     await page.fill('#input', 'another draft');
     await page.goBack();
@@ -87,6 +101,9 @@ async function test() {
     assert.equal(await page.inputValue('#input'), 'another draft');
     assert(!await page.isVisible('#dashboard'));
     await snap('mobile');
+    await showExtensions();
+    await snap('mobile-extensions');
+    assert.equal(await page.inputValue('#input'), 'another draft');
     await page.click('#nav-toggle');
     await page.click('#nav-home');
     assert.equal(await page.evaluate(() => window.streams.size), 0);

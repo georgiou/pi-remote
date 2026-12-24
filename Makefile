@@ -49,6 +49,7 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	mkdir -p "$$D/.pi"; \
 	echo '{"port":$(PORT),"bind":"::1","token":"ignored-project-token"}' > "$$D/.pi/pi-remote.json"; \
 	echo '{"bind":"127.0.0.1","token":"$(TOKEN)","hub":{"autoStart":"never"}}' > "$$D/agent/extensions/pi-remote.json"; \
+	echo 'export default pi => pi.registerCommand("pir-test", { handler() { pi.sendMessage({customType:"hidden",content:"private-data",display:false}); pi.sendMessage({customType:"test-report",content:"checks-passed",details:{key:"private-data"},display:true}); } });' > "$$D/agent/extensions/pir-test.ts"; \
 	tmux new-session -d -s "$$S" -x 200 -y 50 -c "$$D" "env -u PI_REMOTE_HUB_PAIR pi --agent-dir '$$D/agent' --offline --approve --web"; \
 	sleep 4; \
 	if ! ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: nothing listening on :$(PORT)"; exit 1; fi; \
@@ -72,6 +73,11 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	curl --max-time 10 -fsS -H 'x-pi-remote-token: $(TOKEN)' -H "x-pi-remote-view: $$view" -H 'content-type: application/json' -d '{"action":"new","confirmed":true}' http://127.0.0.1:$(PORT)/api/session | grep -q '"ok":true' || { echo 'FAIL: web new session'; exit 1; }; \
 	grep -q '"type":"session_name","name":"Browser test"' "$$D/sse.log" && test "$$(grep -c '"type":"session_changed","reason":"new"' "$$D/sse.log")" -eq 2 || { echo 'FAIL: web session actions lost SSE'; exit 1; }; \
 	echo 'web rename + new session OK'; \
+	curl -fsS -H 'x-pi-remote-token: $(TOKEN)' http://127.0.0.1:$(PORT)/api/state | node -e 'if (!JSON.parse(require("node:fs").readFileSync(0)).commands.some(c=>c.name==="pir-test" && c.source==="extension")) process.exit(1)'; \
+	curl -fsS -H 'x-pi-remote-token: $(TOKEN)' -H 'content-type: application/json' -d '{"text":"/pir-test"}' http://127.0.0.1:$(PORT)/api/message | grep -q '"command":true'; \
+	sleep 2; \
+	test "$$(grep -c '"type":"custom".*"customType":"test-report".*checks-passed' "$$D/sse.log")" -eq 1 && ! grep -q 'private-data' "$$D/sse.log" || { echo 'FAIL: custom message delivery or privacy'; exit 1; }; \
+	echo "native extension messages OK (display only, no private details)"; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web status"}' http://127.0.0.1:$(PORT)/api/message); \
 	if [ "$$code" != "202" ]; then echo "FAIL: /web status from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 1; \

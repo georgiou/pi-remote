@@ -113,6 +113,8 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 .msg.user { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-block: 14px 8px; }
 .msg.user .body { max-width: 85%; background: var(--panel); border: 1px solid var(--border); border-radius: 18px 18px 4px 18px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.assistant { overflow-wrap: anywhere; }
+.msg.custom { margin-block: 6px; padding: 2px 12px; border-left: 2px solid var(--tool); font-size: 13px; overflow-wrap: anywhere; }
+.msg.custom .label { color: var(--tool); font: 12px/1.5 var(--mono); }
 /* Tool-only messages have their own rows; don't leave an empty turn above them. */
 .msg.assistant:has(.thinking[hidden] + .text:empty:not(.streaming-cursor)) { display: none; }
 .msg .body p { margin: 4px 0; }
@@ -843,6 +845,23 @@ function toolTitle(name, args) {
   return `${name} · ${s.length > 90 ? s.slice(0, 90) + "…" : s}`;
 }
 
+function addCustom(entry, root) {
+  const block = document.createElement("div"), label = document.createElement("div"), body = document.createElement("div");
+  block.className = "msg custom";
+  block.role = "article";
+  label.className = "label";
+  label.textContent = entry.customType || "Extension";
+  block.ariaLabel = `Extension message: ${label.textContent}`;
+  body.className = "body";
+  const text = Array.isArray(entry.content)
+    ? entry.content.map(c => c?.type === "image" ? "[image omitted]" : c?.text || "").join("")
+    : textOf(entry.content);
+  renderMarkdown(body, text);
+  block.appendChild(label);
+  block.appendChild(body);
+  root.appendChild(block);
+}
+
 function addCompaction(entry, root) {
   const div = document.createElement("div");
   div.className = "compaction";
@@ -1012,6 +1031,9 @@ function applyToolResult(message, final = true, page = livePage) {
   const head = document.createElement("div");
   head.className = "head";
   head.textContent = message.isError ? "✗ result (error)" : "✓ result";
+  if (Number.isFinite(message.durationMs) && message.durationMs >= 0) {
+    head.textContent += message.durationMs < 1000 ? ` · ${Math.round(message.durationMs)} ms` : ` · ${(message.durationMs / 1000).toFixed(1)} s`;
+  }
   rec.resultEl.textContent = "";
   rec.resultEl.appendChild(head);
   const pre = document.createElement("div");
@@ -1116,12 +1138,8 @@ function renderEntries(entries, page) {
   for (const entry of entries) {
     const previous = page.root.lastElementChild;
     if (entry.kind === "compaction") { addCompaction(entry, page.root); }
-    else if (entry.kind === "custom") {
-      const div = document.createElement("div");
-      div.className = "compaction";
-      div.textContent = textOf(entry.content);
-      page.root.appendChild(div);
-    } else if (entry.kind === "message" && entry.message) {
+    else if (entry.kind === "custom") addCustom(entry, page.root);
+    else if (entry.kind === "message" && entry.message) {
       const m = entry.message;
       if (m.role === "user") addUserMessage(m, entry.source, page.root, entry.id);
       // `streaming` entries are the in-flight assistant message (not yet
@@ -1228,11 +1246,15 @@ function finalizeStream(message) {
 }
 
 function onMsg(d) {
-  if (d.usage !== undefined) showUsage(d.usage);
-  // Measure before appending: a single message can be taller than the viewport.
+  // Measure before changing the composer height or appending a tall message.
   const follow = (d.type === "message_start" || d.type === "message_end" ||
-    d.type === "tool_start" || d.type === "command" || d.type === "web_status") && atBottom();
+    d.type === "tool_start" || d.type === "command" || d.type === "web_status" ||
+    d.type === "custom") && atBottom();
+  if (d.usage !== undefined) showUsage(d.usage);
   switch (d.type) {
+    case "custom":
+      renderEntries(d.entries, livePage);
+      break;
     case "message_start": {
       const m = d.message || {};
       if (m.role === "user") {

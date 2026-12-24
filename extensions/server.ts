@@ -25,12 +25,14 @@
 import { createServer, type IncomingMessage as HttpRequest, type Server } from "node:http";
 import type { Http2ServerRequest } from "node:http2";
 import type { HubLink } from "./hub.ts";
+import { customEntry, sanitizeMessage } from "./transcript.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
+export { sanitizeMessage, stripImages } from "./transcript.ts";
 
 // Shared subset of node:http and node:http2's compatibility API.
 type IncomingMessage = HttpRequest | Http2ServerRequest;
@@ -219,27 +221,6 @@ export function loadConfig(paths: { global?: string; project?: string }): Remote
   return port === undefined ? global : { ...global, port };
 }
 
-/**
- * Replace image items in a content array with light placeholders (keeps the
- * wire small). Non-array content passes through unchanged.
- */
-export function stripImages(content: unknown): unknown {
-  if (!Array.isArray(content)) return content;
-  return content.map((c: any) =>
-    c && c.type === "image"
-      ? { type: "image", mediaType: c.source?.mediaType ?? c.mediaType ?? null, placeholder: true }
-      : c,
-  );
-}
-
-/** Strip bulky payloads (e.g. base64 images) before sending over the wire. */
-export function sanitizeMessage(msg: unknown): unknown {
-  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return msg;
-  const m = msg as Record<string, unknown>;
-  if (!Array.isArray(m.content)) return m;
-  return { ...m, content: stripImages(m.content) };
-}
-
 /** Run fn, returning undefined on any error instead of throwing. */
 export function safe<T>(fn: () => T): T | undefined {
   try {
@@ -334,6 +315,8 @@ export class RemoteServer {
   private historyCursors = new Set<string>();
   private previews = new Map<string, { pending?: string; sent?: string }>();
   private previewTimer?: NodeJS.Timeout;
+  private customTimer?: NodeJS.Timeout;
+  private customLeaf: string | null = null;
   // Target for browser actions. A branch switch does not change pi's session ID.
   private viewId = randomUUID();
   private changingModel = false;
@@ -392,8 +375,13 @@ export class RemoteServer {
     return this.running;
   }
 
+  get hasViewers(): boolean {
+    return this.clients.size > 0;
+  }
+
   /** Keep SSE connections, but never retain a stale pi context during handoff. */
   detach(): void {
+    this.stopWatching();
     this.bridge?.dispose?.();
     this.bridge = undefined;
     this.usageCache = undefined;
@@ -415,16 +403,18 @@ export class RemoteServer {
   }
 
   refresh(reason: string): void {
+    this.stopWatching();
     this.usageCache = undefined;
+    if (reason === "tree" || reason === "sync") this.historyCursors.clear();
     if (reason === "tree") {
       this.outcome = undefined;
       this.viewId = randomUUID();
       this.liveUsers = new WeakMap();
-      this.historyCursors.clear();
       this.clearPreviews();
     }
     this.activity = Date.now();
     if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot(HISTORY_PAGE_SIZE) });
+    this.startWatching();
   }
 
   /** One node:http server listening on (port, addr). Rejects on listen errors. */
@@ -560,7 +550,7 @@ export class RemoteServer {
 
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
   forward(event: Record<string, unknown>, except?: ServerResponse): void {
-    if (event.type === "message_end" || event.type === "agent" && event.phase === "start") this.usageCache = undefined;
+    if (event.type === "message_end" || event.type === "custom" || event.type === "agent" && event.phase === "start") this.usageCache = undefined;
     // The hub only polls summaries for background agents (no SSE subscribers).
     if (this.hub && this.running) {
       if (event.type === "agent" || event.type === "tool_start") this.activity = Date.now();
@@ -599,6 +589,43 @@ export class RemoteServer {
         res.destroy();
       }
     }
+  }
+
+  // Idle pi.sendMessage() appends to the branch without calling extension
+  // message hooks. Use one cheap leaf check per watched view, not per tab.
+  private startWatching(): void {
+    if (this.customTimer || !this.clients.size || !this.bridge) return;
+    const { ctx } = this.bridge;
+    this.customLeaf = safe(() => ctx.sessionManager.getLeafEntry()?.id) ?? null;
+    this.customTimer = setInterval(() => safe(() => this.syncCustom()), 1000).unref();
+  }
+
+  private stopWatching(): void {
+    clearInterval(this.customTimer);
+    this.customTimer = undefined;
+    this.customLeaf = null;
+  }
+
+  syncCustom(): void {
+    if (!this.customTimer || !this.bridge) return;
+    const sm = this.bridge.ctx.sessionManager;
+    const leaf = sm.getLeafEntry();
+    if ((leaf?.id ?? null) === this.customLeaf) return;
+    const entries = [];
+    let entry = leaf;
+    let remaining = HISTORY_PAGE_SIZE;
+    while (true) {
+      // A new root is a different branch. A bulk append instead needs just
+      // a fresh page; don't replay a partial tail or move the draft.
+      if (!entry) return this.refresh("tree");
+      if (remaining-- === 0) return this.refresh("sync");
+      const custom = customEntry(entry);
+      if (custom) entries.push(custom);
+      if (entry.parentId === this.customLeaf) break;
+      entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;
+    }
+    this.customLeaf = leaf?.id ?? null;
+    if (entries.length) this.forward({ type: "custom", entries: entries.reverse() });
   }
 
   /** One trailing-edge timer for all tools, and no work when nobody is watching. */
@@ -670,7 +697,8 @@ export class RemoteServer {
     let entry = cursor ? sm.getEntry(cursor) : sm.getLeafEntry();
     while (entry) {
       const { id, timestamp, parentId } = entry;
-      if (entry.type === "message" || entry.type === "compaction" || (entry.type === "custom_message" && entry.display)) {
+      const custom = customEntry(entry);
+      if (custom || (entry.type === "message" && entry.message.role !== "custom") || entry.type === "compaction") {
         // Include the assistant that requested a batch of parallel tools. Keep
         // a hard ceiling even for damaged history containing only results.
         if (entries.length >= limit && (!needsCall || entries.length >= 2 * limit)) {
@@ -678,15 +706,14 @@ export class RemoteServer {
           older = id;
           break;
         }
-        if (entry.type === "message") {
-          const { role } = entry.message;
-          if (role === "toolResult") needsCall = true;
-          else if (role === "assistant" || role === "user") needsCall = false;
-          entries.push({ kind: "message", id, timestamp, message: sanitizeMessage(entry.message) });
+        if (custom) entries.push(custom);
+        else if (entry.type === "message") {
+          const message = sanitizeMessage(entry.message);
+          if (message?.role === "toolResult") needsCall = true;
+          else if (message?.role === "assistant" || message?.role === "user") needsCall = false;
+          if (message) entries.push({ kind: "message", id, timestamp, message });
         } else if (entry.type === "compaction") {
           entries.push({ kind: "compaction", id, timestamp, summary: entry.summary, tokensBefore: entry.tokensBefore });
-        } else {
-          entries.push({ kind: "custom", id, timestamp, content: stripImages(entry.content) });
         }
       }
       entry = parentId ? sm.getEntry(parentId) : undefined;
@@ -1022,13 +1049,19 @@ export class RemoteServer {
 
   private removeClient(res: ServerResponse): void {
     if (!this.clients.delete(res)) return;
-    if (!this.clients.size) return this.clearPreviews();
+    if (!this.clients.size) {
+      this.stopWatching();
+      return this.clearPreviews();
+    }
     // A slow client can drop mid-broadcast. Finish that frame before sending
     // the updated list so a stale list can never arrive after the new one.
     queueMicrotask(() => this.forward({ type: "clients", ...this.clientInfo() }));
   }
 
   private addClient(res: ServerResponse, name: string | null): void {
+    // Flush committed custom entries to existing viewers before this stream
+    // receives those same entries in hello. No per-client deduplication.
+    this.syncCustom();
     // Include this stream in its own hello. Only announce it to the other
     // clients once the snapshot has serialized and the write succeeded.
     this.clients.set(res, { name, slowWrites: 0 });
@@ -1048,6 +1081,7 @@ export class RemoteServer {
       throw err;
     }
     this.forward({ type: "clients", ...this.clientInfo() }, res);
+    this.startWatching();
   }
 
   private json(res: ServerResponse, status: number, body: unknown): void {

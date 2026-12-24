@@ -215,6 +215,7 @@ class FakeEl {
 
 /** Minimal SSE client over fetch (this Node build has no global EventSource). */
 class SSEClient {
+  frames: string[] = [];
   onopen: any;
   onerror: any;
   private l: Record<string, Function[]> = {};
@@ -237,6 +238,7 @@ class SSEClient {
         let i;
         while ((i = buf.indexOf("\n\n")) >= 0) {
           const frame = buf.slice(0, i);
+          this.frames.push(frame);
           buf = buf.slice(i + 2);
           let event = "message";
           const data: string[] = [];
@@ -794,6 +796,26 @@ async function main() {
   assert.match(modelName(), /fake\/model-…x{24}-v42/);
   assert.ok(c1.byId.meta.title.includes(longId));
 
+  // Idle pi.sendMessage() commits without extension message hooks. Steered
+  // messages can also reach those hooks, but both must render exactly once.
+  const notice = { role: "custom", customType: "ci-report", display: true, content: "**checks passed**", details: { token: "PRIVATE_META" } };
+  const commit = (msg: object) => entries.push({ type: "custom_message", ...msg, id: `e${entries.length + 1}`, parentId: entries.at(-1).id });
+  commit(notice);
+  await waitForText(c1.transcript, "checks passed", 2500, "idle extension message without hooks");
+  for (const message of [{ ...notice, display: false, content: "PRIVATE_META" }, { ...notice, content: "next notice" }]) {
+    emit("message_start", { message });
+    emit("message_end", { message });
+    commit(message);
+  }
+  for (const name of ["tool_execution_start", "tool_execution_update", "tool_execution_end"]) {
+    emit(name, { parentToolCallId: "parent", toolCallId: "nested", toolName: "PRIVATE_META", args: { text: "PRIVATE_META" } });
+  }
+  for (const c of [c1, c2]) {
+    await waitForText(c.transcript, "next notice", 2500, "steered extension message");
+    assert.equal(c.transcript().split("ci-report").length, 3, "two labeled messages, no replay");
+    assert.doesNotMatch(c.transcript(), /\*\*checks|PRIVATE_META/);
+  }
+
   // Tool results carry IDs, not arguments. Reconnect after one parallel call
   // finishes: both the completed edit and the pending command need their inputs.
   const tools = (c: typeof c1) => c.byId.transcript.children.filter((el) => el.className === "tool");
@@ -809,7 +831,8 @@ async function main() {
     emit("tool_execution_start", { toolCallId: call.id, toolName: call.name, args: call.arguments });
   }
   const finishTool = (toolCallId: string, toolName: string, text: string, details?: { diff: string }) => {
-    const message = { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text }], details };
+    const message = { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text }],
+      details: { ...details, extra: "PRIVATE_META" }, nestedCalls: { calls: ["PRIVATE_META"] }, durationMs: 1350 };
     emit("tool_execution_end", { toolCallId, toolName, isError: false });
     emit("message_start", { message });
     emit("message_end", { message });
@@ -847,7 +870,11 @@ async function main() {
     blocks[1].listeners.toggle?.();
     assert.deepEqual(JSON.parse(blocks[1].children[1].textContent), calls[1].arguments);
     assert.match(blocks[1].children[2].textContent, /edited successfully\n-before\n\+after/);
+    assert.match(blocks[1].children[2].textContent, /1\.4 s/);
+    assert.equal(c.transcript().split("ci-report").length, 3);
+    assert.doesNotMatch(vm.runInContext("es.frames.join('')", c.sandbox), /PRIVATE_META/, "no hidden messages, nested calls or private details on SSE");
   }
+  assert.doesNotMatch(JSON.stringify(await state()), /PRIVATE_META/);
   vm.runInContext("disconnect()", late.sandbox);
 
   // An orphan result must not overwrite an older call that used the same ID.
