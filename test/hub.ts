@@ -367,7 +367,14 @@ async function run() {
     await b.start(second);
     const sessions = await list();
     assert.deepEqual(sessions.map((s: any) => s.name).sort(), ["alpha", "beta"]);
-    assert.deepEqual(Object.keys(sessions[0]).sort(), ["busy", "cwd", "id", "name"]);
+    assert.deepEqual(Object.keys(sessions[0]).sort(), ["activity", "branch", "busy", "cwd", "id", "name"]);
+    assert(sessions[0].activity > 0);
+    a.events.get("message_end")!({ message: { role: "assistant", stopReason: "error", errorMessage: "private failure" } });
+    const failed = (await list()).find((s: any) => s.name === "alpha");
+    assert.equal(failed.outcome, "error");
+    assert(!JSON.stringify(failed).includes("private failure"));
+    a.events.get("agent_start")!({});
+    assert.equal((await list()).find((s: any) => s.name === "alpha").outcome, undefined);
     assert(![await a.run("status"), await b.run("status"), await a.run("config")].some(note => note.includes(key)));
     const alpha = `/s/${sessions.find((s: any) => s.name === "alpha").id}`;
     const beta = `/s/${sessions.find((s: any) => s.name === "beta").id}`;
@@ -425,7 +432,7 @@ async function run() {
       await rogue.start((req, res) => {
         received += JSON.stringify(req.headers);
         if (req.url === "/api/summary") {
-          res.end(JSON.stringify({ id: "chosen", name: "rogue", url: canaryURL }));
+          res.end(JSON.stringify({ id: "chosen", name: "rogue", url: canaryURL, branch: "test\nbranch", activity: -10, outcome: "bogus" }));
         } else {
           res.writeHead(302, { location: canaryURL, "set-cookie": "bad=1" });
           res.end();
@@ -433,6 +440,9 @@ async function run() {
       });
       const entry = (await list()).find((s: any) => s.name === "rogue");
       assert(entry && entry.id !== "chosen" && !("url" in entry));
+      assert.equal(entry.branch, "test branch");
+      assert.equal(entry.activity, 0);
+      assert.equal(entry.outcome, undefined);
       assert.equal((await get(alpha + "/api/state")).status, 404);
       const response = await get(`/s/${entry.id}/api/state`, { ...basic, cookie: "secret-cookie" });
       assert.equal(response.status, 502);

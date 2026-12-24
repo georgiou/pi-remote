@@ -6,6 +6,10 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
+## Unreleased
+
+- ✅ Project dashboard, collapsible desktop sidebar and mobile drawer with search, pins, Git branch, recent activity and attention filters. One transcript stream per tab; preserve drafts and reading positions when switching agents. Optional Chromium regression: `node test/sidebar.cjs` with Playwright on `NODE_PATH`.
+
 ## v0.6.0, pi 1.10.0
 
 **Upgrading a running v0.5.0 background hub:** `/reload` updates pi, not the detached worker. Stop and start the hub once and re-pair the other agents. Subsequent `/web hub restart` operations preserve pairings.

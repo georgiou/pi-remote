@@ -149,7 +149,12 @@ function summary({ id, channel, token }: Peer, continuity = false) {
           return;
         }
         const label = (v: unknown) => typeof v === "string" ? v.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, 512) : "";
-        resolve({ id, name: label(data.name), cwd: label(data.cwd), busy: data.busy === true });
+        resolve({
+          id, name: label(data.name), cwd: label(data.cwd), busy: data.busy === true,
+          branch: label(data.branch).slice(0, 160),
+          activity: Number.isSafeInteger(data.activity) && data.activity > 0 && data.activity <= Date.now() ? data.activity : 0,
+          outcome: data.outcome === "error" || data.outcome === "done" ? data.outcome : undefined,
+        });
       } catch { resolve(null); }
     });
     req.end();

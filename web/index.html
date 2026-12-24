@@ -16,16 +16,50 @@ html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
 #header { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex: 0 0 auto; }
 #header .title { font-weight: 600; white-space: nowrap; }
-#sessions-link { color: var(--accent); }
-.dashboard #header, .dashboard #composer, .dashboard #transcript { display: none; }
-#dashboard { width: min(720px, 100%); padding: 24px 16px; margin: 0 auto; }
-#dashboard h1 { font-size: 20px; margin: 0; }
-#dashboard p, #sessions small { color: var(--dim); }
-#sessions a { display: block; padding: 14px; margin: 12px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
-#sessions a:hover, #sessions a:focus { border-color: var(--accent); }
-#sessions small { display: block; margin-top: 4px; }
-#sessions span { float: right; margin-left: 8px; color: var(--ok); font-size: 13px; }
-#sessions .busy { color: var(--tool); }
+body[data-hub] { flex-direction: row; height: 100dvh; }
+#workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.dashboard #workspace, body[data-hub] #header .title { display: none; }
+#dashboard { width: 294px; flex: none; padding: 0 12px 16px; overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--border); background: var(--bg); }
+.dashboard #dashboard { width: min(760px, 100%); border: none; margin: 0 auto; }
+#nav-top { position: sticky; top: 0; background: var(--bg); padding: 14px 0 10px; z-index: 1; }
+#nav-title, #nav-controls, .agent { display: flex; align-items: center; gap: 6px; }
+#nav-title a { color: var(--text); font-size: 17px; font-weight: 600; text-decoration: none; flex: 1; }
+#nav-title a:hover { color: var(--accent); }
+#nav-close, #nav-toggle { font-size: 18px; width: 38px; height: 38px; padding: 0; }
+.dashboard #nav-close { display: none; }
+.dashboard #nav-title a { font-size: 22px; padding-top: 12px; }
+#nav-controls input, #nav-controls select { min-width: 0; font: inherit; color-scheme: dark; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+#nav-controls input { flex: 1; }
+#nav-controls select { font-size: 13px; }
+#hub-status, #empty-list { color: var(--dim); font-size: 13px; margin: 6px 0 12px; }
+#sessions summary { cursor: pointer; padding: 10px 4px 6px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+#sessions summary small { color: var(--dim); margin-left: 8px; font-weight: normal; }
+#sessions details + details { border-top: 1px solid var(--border); margin-top: 8px; }
+.agent { border-radius: 9px; padding-right: 2px; }
+.agent:hover, .agent:focus-within { background: var(--panel); }
+.agent.selected { background: #18283f; box-shadow: inset 3px 0 var(--accent); }
+.agent a { flex: 1; min-width: 0; padding: 9px 0 9px 13px; text-decoration: none; color: var(--text); }
+.agent strong, .agent small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent strong { font-weight: 500; }
+.agent small { color: #97a5b6; margin-top: 2px; }
+.agent .running { color: var(--tool); }
+.agent .done { color: var(--ok); }
+.agent .error { color: var(--err); }
+.agent button { color: var(--dim); background: transparent; border: 0; padding: 0; width: 36px; height: 40px; font-size: 19px; }
+.agent button[aria-pressed=true], .agent button:hover { color: #ffd283; }
+#nav-toggle { position: relative; }
+#nav-toggle.alert::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: #ffd283; }
+#nav-shade { display: none; }
+@media (max-width: 900px) {
+  body[data-hub]:not(.dashboard) #dashboard { position: fixed; inset: 0 auto 0 0; width: min(340px, 90vw); z-index: 32; }
+  #nav-shade:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 31; background: #0009; }
+  #nav-controls input { font-size: 16px; }
+  body[data-hub] #header { flex-wrap: wrap; gap: 4px 8px; padding: 7px 10px; }
+  body[data-hub] #context { order: 1; flex: 1 1 100%; }
+}
+@media (min-width: 901px) {
+  body[data-hub] #context { flex: 1 1 0; }
+}
 #context { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 3px 10px; }
 #session-tools { display: flex; align-items: center; gap: 8px; flex: 1 1 300px; min-width: 0; }
 #btn-rename { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; background: transparent; border-color: transparent; }
@@ -132,7 +166,6 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
 @media (max-width: 700px) {
   #header { flex-wrap: wrap; gap: 4px 8px; padding: 7px 10px; }
-  body[data-hub] #header .title { display: none; }
   #context { order: 1; flex: 1 1 100%; }
   dialog select, dialog input { font-size: 16px; }
   #input { font-size: 16px; }
@@ -153,13 +186,25 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
 </style>
 </head>
 <body>
-<main id="dashboard" hidden>
-  <h1>pi-remote · Sessions</h1>
-  <p id="hub-status" role="status">Checking for agents…</p>
+<div id="nav-shade" hidden></div>
+<nav id="dashboard" aria-label="Sessions" hidden>
+  <div id="nav-top">
+    <div id="nav-title"><a href="/" id="nav-home" title="All sessions">pi-remote · Sessions</a><button id="nav-close" aria-label="Close sidebar" title="Close sidebar">×</button></div>
+    <p id="hub-status" role="status">Checking for agents…</p>
+    <div id="nav-controls">
+      <input type="search" id="nav-search" aria-label="Search sessions, folders and branches" placeholder="Search…" autocomplete="off">
+      <select id="nav-filter" aria-label="Filter sessions">
+        <option value="all">All</option><option value="busy">Running</option><option value="idle">Idle</option>
+        <option value="attention">Attention</option><option value="pinned">Pinned</option><option value="recent">Recent</option>
+      </select>
+    </div>
+  </div>
   <div id="sessions"></div>
-</main>
+  <p id="empty-list" hidden>No matching sessions.</p>
+</nav>
+<main id="workspace">
 <header id="header">
-  <a id="sessions-link" href="/" hidden>← Sessions</a>
+  <button id="nav-toggle" aria-controls="dashboard" aria-label="Toggle sessions" title="Sessions" hidden>☰</button>
   <div id="status-dot" title="agent status"></div>
   <span class="title">pi-remote</span>
   <span id="connection" role="status">connecting…</span>
@@ -201,6 +246,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   </div>
   <div id="context-usage" hidden></div>
 </div>
+</main>
 <dialog id="session-dialog" aria-labelledby="session-title" aria-describedby="session-hint">
   <h2 id="session-title"></h2>
   <div class="hint" id="session-hint"></div>
@@ -251,7 +297,9 @@ const btnSend = $("btn-send"), btnQueue = $("btn-queue"), btnAbort = $("btn-abor
 // The hub authenticates the entire origin with the browser's login prompt.
 // Never use the standalone token store or put a hub key in a URL.
 const hub = document.body?.hasAttribute?.("data-hub") === true;
-const prefix = hub ? location.pathname.slice(0, -1) : "";
+let prefix = hub ? location.pathname.slice(0, -1) : "";
+let navigation = 0;
+let sidebar = null;
 const query = new URLSearchParams(location.search);
 const urlToken = hub ? "" : query.get("t") || "";
 const clientName = query.get("name");
@@ -271,7 +319,7 @@ let picker = null;
 const btnRename = $("btn-rename"), btnNew = $("btn-new"), sessionDialog = $("session-dialog");
 const nameInput = $("session-name"), forkSelect = $("fork-select"), sessionConfirm = $("session-confirm");
 let sessionAction = null, sessionControls = false;
-const savedDrafts = new Map(); // Last unsent draft per session, only in this tab's memory.
+let savedDrafts = new Map(); // Last unsent draft per session, only in this tab's memory.
 let editVersion = 0;
 const INITIAL_RETRY_MS = 2000, MAX_RETRY_MS = 30000;
 let es = null, reconnectTimer = null, retryWindow = INITIAL_RETRY_MS;
@@ -505,6 +553,7 @@ $("more-actions").addEventListener("click", () => { more.open = false; });
 document.addEventListener("click", e => { if (!more.contains(e.target)) more.open = false; });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open) return;
+  if (sidebar?.dismiss()) return;
   if (more.open) {
     more.open = false;
     more.querySelector("summary").focus();
@@ -1057,6 +1106,7 @@ function renderSnapshot(s, reason) {
 
 function renderEntries(entries, page) {
   for (const entry of entries) {
+    const previous = page.root.lastElementChild;
     if (entry.kind === "compaction") { addCompaction(entry, page.root); }
     else if (entry.kind === "custom") {
       const div = document.createElement("div");
@@ -1072,6 +1122,10 @@ function renderEntries(entries, page) {
       else if (m.role === "assistant") addAssistantMessage(m, page === livePage && !!entry.streaming, page);
       else if (m.role === "toolResult") applyToolResult(m, true, page);
     }
+    if (hub && entry.id && previous !== page.root.lastElementChild) {
+      const first = previous ? previous.nextElementSibling : page.root.firstElementChild;
+      first.dataset.entry = entry.id;
+    }
   }
 }
 
@@ -1080,7 +1134,8 @@ function cancelHistory() {
   historyRequest = null;
 }
 
-btnOlder.addEventListener("click", async () => {
+btnOlder.addEventListener("click", loadOlder);
+async function loadOlder() {
   if (!olderCursor || btnOlder.disabled || historyRequest) return;
   const request = new AbortController();
   historyRequest = request;
@@ -1102,6 +1157,7 @@ btnOlder.addEventListener("click", async () => {
     olderCursor = page.older;
     btnOlder.hidden = !olderCursor;
     transcript.scrollTop = scrollTop + (transcript.scrollHeight - scrollHeight);
+    return true;
   } catch (err) {
     if (request === historyRequest) toast(`Could not load older messages: ${err.message}`);
   } finally {
@@ -1110,7 +1166,7 @@ btnOlder.addEventListener("click", async () => {
       updateControls();
     }
   }
-});
+}
 
 // ----------------------------------------------------------------- SSE
 
@@ -1259,7 +1315,8 @@ function connect() {
     renderSnapshot(JSON.parse(e.data));
     retryWindow = INITIAL_RETRY_MS;
     setConnection("connected");
-    if (!busy) inputEl.focus();
+    sidebar?.restore();
+    if (!busy && !sidebar?.hasFocus()) inputEl.focus();
   });
   stream.addEventListener("msg", (e) => {
     if (es !== stream || !connected) return;
@@ -1276,7 +1333,7 @@ function connect() {
     }).catch(() => null);
     if (es !== stream || stopped) return;
     if (r?.status === 401) return showTokenOverlay("Token rejected — enter the current token (it changes on /web restart).");
-    if (hub && r?.status === 404) return setConnection("Agent offline · choose Sessions");
+    if (hub && r?.status === 404) return setConnection("Agent offline · open ☰");
     if (r?.status === 429) setConnection("Full · retrying…");
     scheduleReconnect();
   };
@@ -1409,14 +1466,16 @@ async function sendInput(mode) {
     if (busy) return toast("Wait for pi to finish before switching sessions.");
     return openSessionDialog(action.slice(1), null, true);
   }
-  const version = editVersion;
+  const version = editVersion, route = navigation, drafts = savedDrafts;
   const { sessionId } = metaState;
   sending = true;
   updateControls();
   try {
     const r = await postToView("/api/message", { text, mode });
-    if (r.status === 401) { showTokenOverlay("Unauthorized — enter the current token."); return; }
     const data = await r.json().catch(() => ({}));
+    if (r.ok && drafts.get(sessionId)?.version === version) drafts.delete(sessionId);
+    if (route !== navigation) return;
+    if (r.status === 401) { showTokenOverlay("Unauthorized — enter the current token."); return; }
     if (!r.ok) {
       if (r.status === 409 && data.error === "busy") toast("Agent is busy — use Steer or Follow-up instead.");
       else if (r.status === 412) toast("Session or branch changed. Message not sent.");
@@ -1425,12 +1484,12 @@ async function sendInput(mode) {
     }
     // The editor stays usable during the round trip. Only acknowledge the
     // exact edit we submitted, even if the user switched sessions meanwhile.
-    if (savedDrafts.get(sessionId)?.version === version) savedDrafts.delete(sessionId);
     if (version === editVersion && inputEl.value === text) replaceInput("");
     if (mode !== "send" && !data.command && sessionId === metaState.sessionId) toast(`queued (${mode})`);
   } catch (err) {
-    toast(`Send failed: ${err.message}`);
+    if (route === navigation) toast(`Send failed: ${err.message}`);
   } finally {
+    if (route !== navigation) return;
     sending = false;
     updateControls();
   }
@@ -1444,29 +1503,33 @@ btnQueue.addEventListener("click", () => { if (!btnQueue.disabled) return sendIn
 btnAbort.addEventListener("click", abortRun);
 async function abortRun() {
   if (btnAbort.disabled) return;
+  const route = navigation;
   aborting = true;
   updateControls();
   const { viewId } = metaState;
   try {
     const r = await postToView("/api/abort");
-    if (viewId !== metaState.viewId) return;
+    if (route !== navigation || viewId !== metaState.viewId) return;
     if (r.status === 401) showTokenOverlay("Unauthorized — enter the current token.");
     else if (r.status === 409) setBusy(false);
     else if (r.status === 412) toast("Session or branch changed. Abort not sent.");
     else toast(r.ok ? "abort requested" : `Abort failed: HTTP ${r.status}`);
   } catch {
-    toast("abort failed");
+    if (route === navigation) toast("abort failed");
   } finally {
+    if (route !== navigation) return;
     aborting = false;
     updateControls();
   }
 }
 btnStop.addEventListener("click", async () => {
   if (btnStop.disabled) return;
+  const route = navigation;
   stopping = true;
   updateControls();
   try {
     const r = await api("/api/stop", { method: "POST" });
+    if (route !== navigation) return;
     if (r.status === 401) return showTokenOverlay("Unauthorized — enter the current token.");
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     stopped = true;
@@ -1474,8 +1537,9 @@ btnStop.addEventListener("click", async () => {
     setConnection("stopped");
     toast(hub ? "Agent disconnected from hub" : "web server stopping", 6000);
   } catch (err) {
-    toast(`Stop failed: ${err.message}`);
+    if (route === navigation) toast(`Stop failed: ${err.message}`);
   } finally {
+    if (route !== navigation) return;
     stopping = false;
     updateControls();
   }
@@ -1519,48 +1583,235 @@ $("token-input").addEventListener("keydown", (e) => {
 
 // ------------------------------------------------------------------ boot
 
-async function listSessions() {
-  const status = $("hub-status"), list = $("sessions");
+// ----------------------------------------------------- hub session navigation
+function createSidebar() {
+  const nav = $("dashboard"), list = $("sessions"), status = $("hub-status");
+  const search = $("nav-search"), filter = $("nav-filter"), toggle = $("nav-toggle");
+  const mobile = matchMedia("(max-width: 900px)");
+  const views = new Map(), collapsed = new Set(), activity = new Map(), attention = new Set();
+  let pins = new Set(), compact = false, rows = [], lastRender = "";
+  // Store only opaque hub IDs and layout preference. No paths, names or drafts.
   try {
-    const reply = await api("/api/sessions", { signal: AbortSignal.timeout?.(5000) });
-    if (!reply.ok) throw new Error();
-    const { sessions } = await reply.json();
-    status.textContent = sessions.length
-      ? `${sessions.length} connected · Choose an agent to view and control it.`
-      : "No agents connected. Run /web pair in the hub terminal, then /web in an agent.";
-    const remaining = new Set(list.children);
-    for (const s of sessions) {
-      const link = $("agent-" + s.id) || document.createElement("a");
-      if (!link.id) {
-        link.id = "agent-" + s.id;
-        link.href = `/s/${s.id}/`;
-        link.append(document.createElement("span"), document.createElement("strong"), document.createElement("small"));
-        list.appendChild(link);
-      }
-      remaining.delete(link);
-      const [state, name, path] = link.children;
-      state.textContent = s.busy ? "Running" : "Idle";
-      state.classList.toggle("busy", s.busy);
-      name.textContent = s.name || "Untitled session";
-      path.textContent = `${s.cwd} · ${s.id.slice(0, 8)}`;
-    }
-    for (const old of remaining) old.remove();
-  } catch {
-    status.textContent = "Hub unavailable. Retrying…";
-    list.replaceChildren();
+    compact = localStorage.getItem("pir-compact") === "1";
+    pins = new Set(JSON.parse(localStorage.getItem("pir-pins") || "[]"));
+  } catch { /* storage disabled */ }
+  const active = () => prefix.slice(3);
+  const project = s => s.cwd?.split("/").filter(Boolean).pop() || s.cwd || "No folder";
+  const needsAttention = s => !s.busy && (s.outcome === "error" || attention.has(s.id));
+  function visibility(open) {
+    const drawer = !!prefix && mobile.matches && open;
+    nav.hidden = !!prefix && !open;
+    $("workspace").inert = drawer;
+    $("nav-shade").hidden = !drawer;
+    toggle.setAttribute("aria-expanded", String(!nav.hidden));
+    if (drawer) $("nav-close").focus();
   }
-  setTimeout(listSessions, 5000);
+  function expand(open) {
+    if (!mobile.matches) {
+      compact = !open;
+      try { localStorage.setItem("pir-compact", compact ? "1" : "0"); } catch {}
+    }
+    visibility(open);
+    if (!open) toggle.focus();
+  }
+  toggle.hidden = false;
+  toggle.onclick = () => expand(nav.hidden);
+  $("nav-close").onclick = $("nav-shade").onclick = () => expand(false);
+  mobile.addEventListener("change", () => visibility(!mobile.matches && !compact));
+
+  function row(s, showProject) {
+    const item = document.createElement("div"), link = document.createElement("a");
+    item.className = "agent";
+    link.id = "agent-" + s.id;
+    link.href = `/s/${s.id}/`;
+    if (active() === s.id) {
+      link.setAttribute("aria-current", "page");
+      item.classList.add("selected");
+    }
+    const title = document.createElement("strong"), info = document.createElement("small");
+    title.textContent = s.name || `Untitled · ${s.id.slice(0, 8)}`;
+    const state = document.createElement("span");
+    const finished = attention.has(s.id);
+    state.textContent = s.busy ? "Running" : s.outcome === "error" ? "Error" : finished ? "Finished" : "Idle";
+    state.className = state.textContent === "Finished" ? "done" : state.textContent.toLowerCase();
+    info.append(state);
+    const minutes = Math.max(0, Math.floor((Date.now() - s.activity) / 60000));
+    const age = minutes < 1 ? "now" : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+    for (const part of [showProject && project(s), s.branch, s.activity && age]) if (part) info.append(" · " + part);
+    link.title = [title.textContent, s.cwd, s.branch, s.id.slice(0, 8)].filter(Boolean).join("\n");
+    link.append(title, info);
+    const pin = document.createElement("button");
+    const pinned = pins.has(s.id);
+    pin.id = "pin-" + s.id;
+    pin.textContent = pinned ? "★" : "☆";
+    pin.title = (pinned ? "Unpin " : "Pin ") + title.textContent;
+    pin.setAttribute("aria-label", pin.title);
+    pin.setAttribute("aria-pressed", String(pinned));
+    pin.onclick = () => {
+      if (pinned) pins.delete(s.id); else pins.add(s.id);
+      try { localStorage.setItem("pir-pins", JSON.stringify([...pins].slice(-128))); } catch {}
+      collapsed.delete(pinned ? s.cwd : null);
+      render();
+    };
+    item.append(link, pin);
+    return item;
+  }
+
+  function render() {
+    const needs = rows.filter(needsAttention).length;
+    toggle.classList.toggle("alert", needs > 0);
+    toggle.title = needs ? `Sessions needing attention: ${needs}` : "Sessions";
+    status.textContent = rows.length ? `${rows.length} connected · ${rows.filter(s => s.busy).length} running` + (needs ? ` · ${needs} alert${needs === 1 ? "" : "s"}` : "")
+      : "No agents connected. Run /web hub pair (or /web pair in a dedicated hub), then /web in another agent.";
+    const q = search.value.trim().toLowerCase(), mode = filter.value;
+    const recent = mode === "recent";
+    const visible = rows.filter(s => {
+      if (mode === "busy" && !s.busy || mode === "idle" && s.busy || mode === "attention" && !needsAttention(s) || mode === "pinned" && !pins.has(s.id)) return false;
+      return !q || [s.name, s.cwd, s.branch, s.id].some(part => part?.toLowerCase().includes(q));
+    });
+    visible.sort((a, b) => (recent ? b.activity - a.activity : a.cwd.localeCompare(b.cwd)) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const groups = new Map();
+    const pinned = visible.filter(s => pins.has(s.id));
+    if (recent) groups.set(null, visible);
+    else {
+      if (pinned.length) groups.set(null, pinned);
+      for (const s of visible) {
+        if (pins.has(s.id)) continue;
+        if (!groups.has(s.cwd)) groups.set(s.cwd, []);
+        groups.get(s.cwd).push(s);
+      }
+    }
+    const focused = list.contains(document.activeElement) ? document.activeElement.id : "";
+    const fragment = document.createDocumentFragment();
+    for (const [path, agents] of groups) {
+      if (!agents.length) continue;
+      const group = document.createElement("details"), heading = document.createElement("summary");
+      const name = project(agents[0]);
+      const duplicate = visible.some(s => s.cwd !== path && project(s) === name);
+      heading.textContent = recent ? "Recently active" : path === null ? "Pinned" : duplicate && path ? path : name;
+      heading.title = path || heading.textContent;
+      const count = document.createElement("small");
+      count.textContent = agents.length;
+      heading.append(count);
+      const key = recent ? "recent" : path;
+      group.open = !!q || !collapsed.has(key);
+      group.ontoggle = () => {
+        if (!group.isConnected || q) return;
+        if (group.open) collapsed.delete(key); else collapsed.add(key);
+      };
+      group.append(heading, ...agents.map(s => row(s, path === null)));
+      fragment.append(group);
+    }
+    list.replaceChildren(fragment);
+    if (focused) $(focused)?.focus({ preventScroll: true });
+    $("empty-list").hidden = !rows.length || !!visible.length;
+  }
+  search.oninput = filter.onchange = render;
+  async function poll() {
+    try {
+      // Always use the dashboard route, independent of the selected agent.
+      const reply = await fetch("/api/sessions", { signal: AbortSignal.timeout?.(5000) });
+      if (!reply.ok) throw new Error();
+      rows = (await reply.json()).sessions;
+      for (const s of rows) {
+        if (s.busy || s.id === active()) attention.delete(s.id);
+        else if (s.outcome === "done" && activity.has(s.id) && activity.get(s.id) !== s.activity) attention.add(s.id);
+        activity.set(s.id, s.activity);
+      }
+      const signature = JSON.stringify(rows) + Math.floor(Date.now() / 60000);
+      if (signature !== lastRender) { lastRender = signature; render(); }
+    } catch {
+      status.textContent = "Hub unavailable. Retrying…";
+      lastRender = "";
+    } finally { setTimeout(poll, 5000); }
+  }
+
+  // Keep drafts and reading positions in this tab, scoped to the hub route
+  // as well as pi's session/view. No background transcripts or extra streams.
+  function remember() {
+    if (!prefix || !metaState.viewId) return;
+    const { sessionId, viewId } = metaState;
+    if (inputEl.value) savedDrafts.set(sessionId, { text: inputEl.value, version: editVersion });
+    const top = transcript.getBoundingClientRect().top;
+    const anchor = !atBottom() && Array.from(transcript.querySelectorAll("[data-entry]")).find(el => el.getBoundingClientRect().bottom > top);
+    views.set(prefix, { drafts: savedDrafts, sessionId, viewId, draft: !!inputEl.value, scroll: atBottom() ? null : transcript.scrollTop,
+      entry: anchor?.dataset?.entry, offset: anchor ? anchor.getBoundingClientRect().top - top : 0 });
+  }
+  async function restore() {
+    const saved = views.get(prefix);
+    if (!saved) return;
+    views.delete(prefix);
+    if (saved.viewId !== metaState.viewId || saved.sessionId !== metaState.sessionId) return;
+    const draft = saved.drafts.get(saved.sessionId);
+    if (saved.draft && draft && !inputEl.value) {
+      saved.drafts.delete(saved.sessionId);
+      replaceInput(draft.text);
+    }
+    if (saved.scroll === null) return pinBottom();
+    const route = navigation;
+    if (saved.entry) {
+      for (let i = 0; i <= 10; i++) {
+        const anchor = Array.from(transcript.querySelectorAll("[data-entry]")).find(el => el.dataset.entry === saved.entry);
+        if (anchor) {
+          transcript.scrollTop += anchor.getBoundingClientRect().top - transcript.getBoundingClientRect().top - saved.offset;
+          return;
+        }
+        if (i === 10 || !olderCursor) break;
+        if (!await loadOlder() || route !== navigation || saved.viewId !== metaState.viewId) return;
+      }
+    }
+    transcript.scrollTop = saved.scroll;
+  }
+  function select(path) {
+    if (path !== prefix) {
+      remember();
+      disconnect();
+      navigation++;
+      prefix = path;
+      sending = stopping = stopped = aborting = busy = false;
+      setConnection("connecting…");
+      savedDrafts = views.get(prefix)?.drafts || new Map();
+      sessionControls = false;
+      updateMeta({});
+      showUsage(null);
+      replaceInput("");
+      $("toast").classList.remove("show");
+      resetStream();
+      livePage.tools.clear();
+      transcript.replaceChildren();
+      if (prefix) connect();
+    }
+    document.body.classList.toggle("dashboard", !prefix);
+    visibility(!mobile.matches && !compact);
+    attention.delete(active());
+    render();
+    if (prefix && mobile.matches) toggle.focus();
+  }
+  nav.addEventListener("click", e => {
+    const link = e.target.closest("a");
+    if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const next = link.pathname.slice(0, -1);
+    if (next !== prefix) history.pushState(null, "", link.pathname + location.search);
+    select(next);
+  });
+  window.addEventListener("popstate", () => select(location.pathname.slice(0, -1)));
+  select(prefix);
+  poll();
+  return {
+    hasFocus: () => nav.contains(document.activeElement), restore,
+    dismiss() {
+      if (prefix && mobile.matches && !nav.hidden) { expand(false); return true; }
+      return nav.contains(document.activeElement);
+    },
+  };
 }
 
-if (hub && !prefix) {
-  document.body.classList.add("dashboard");
-  $("dashboard").hidden = false;
-  listSessions();
-} else if (hub) {
-  $("sessions-link").hidden = false;
+if (hub) {
   btnStop.textContent = "Disconnect";
   btnStop.title = "Disconnect just this agent from the hub";
-  connect();
+  sidebar = createSidebar();
+  if (prefix) connect();
 } else if (token) connect();
 else showTokenOverlay();
 </script>

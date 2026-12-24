@@ -26,6 +26,7 @@ import { createServer, type IncomingMessage as HttpRequest, type Server } from "
 import type { Http2ServerRequest } from "node:http2";
 import type { HubLink } from "./hub.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { execFile } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
@@ -332,6 +333,23 @@ export class RemoteServer {
   private pendingSwitch?: { viewId?: string };
   private liveUsers = new WeakMap<object, string>();
   private running = false;
+  private activity = Date.now();
+  private outcome?: "done" | "error";
+  private branch?: string;
+  private branchCheck = 0;
+
+  // Optional, asynchronous metadata. Never hold up a summary or the terminal.
+  private refreshBranch(ctx: ExtensionContext): void {
+    const age = Date.now() - this.branchCheck;
+    // Avoid a wave of subprocesses on every dashboard poll. Idle agents
+    // only recheck occasionally for branch switches made outside pi.
+    if (age < (this.activity > this.branchCheck ? 30_000 : 300_000) || !safe(() => ctx.isProjectTrusted())) return;
+    this.branchCheck = Date.now();
+    execFile("git", ["symbolic-ref", "--quiet", "--short", "HEAD"],
+      { cwd: ctx.cwd, timeout: 1500, maxBuffer: 4096, windowsHide: true }, (err, stdout) => {
+        if (this.bridge?.ctx === ctx) this.branch = err ? undefined : stdout.trim().slice(0, 160);
+      });
+  }
   private pingTimer?: ReturnType<typeof setInterval>;
 
   readonly hub?: HubLink;
@@ -383,6 +401,9 @@ export class RemoteServer {
   rebind(bridge: Bridge): void {
     this.detach();
     this.bridge = bridge;
+    this.branch = undefined;
+    this.outcome = undefined;
+    this.branchCheck = 0;
     this.viewId = randomUUID();
     // Only the first replacement can receive a pending fork's draft. A
     // subsequent switch or /tree before the HTTP reply invalidates it.
@@ -391,11 +412,13 @@ export class RemoteServer {
 
   refresh(reason: string): void {
     if (reason === "tree") {
+      this.outcome = undefined;
       this.viewId = randomUUID();
       this.liveUsers = new WeakMap();
       this.historyCursors.clear();
       this.clearPreviews();
     }
+    this.activity = Date.now();
     if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot(HISTORY_PAGE_SIZE) });
   }
 
@@ -520,6 +543,15 @@ export class RemoteServer {
 
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
   forward(event: Record<string, unknown>, except?: ServerResponse): void {
+    // The hub only polls summaries for background agents (no SSE subscribers).
+    if (this.hub && this.running) {
+      if (event.type === "agent" || event.type === "tool_start") this.activity = Date.now();
+      if (event.type === "agent" && event.phase === "start") this.outcome = undefined;
+      if (event.type === "message_end") {
+        const msg = event.message as { role?: string; stopReason?: string; errorMessage?: string };
+        if (msg?.role === "assistant") this.outcome = msg.stopReason === "error" || msg.errorMessage ? "error" : "done";
+      }
+    }
     if (!this.running || this.clients.size === 0) return;
     // A third-party tool can supply non-serializable arguments. Never let
     // a web client interrupt pi's event dispatch.
@@ -720,8 +752,9 @@ export class RemoteServer {
 
     if (this.hub && url.pathname === "/api/summary" && req.method === "GET") {
       // Listing agents must not serialize history, previews or credentials.
+      this.refreshBranch(bridge.ctx);
       return this.json(res, 200, {
-        link: this.hub.linkId,
+        link: this.hub.linkId, branch: this.branch, activity: this.activity, outcome: this.outcome,
         name: safe(() => bridge.pi.getSessionName()?.slice(0, 200)),
         cwd: bridge.ctx.cwd.slice(-512),
         busy: !bridge.ctx.isIdle(),

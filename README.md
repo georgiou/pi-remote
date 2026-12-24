@@ -47,9 +47,19 @@ Run `/web hub status` in that same terminal. Open a displayed address and sign i
 |---|---|
 | First pi terminal | Run `/web hub pair` and copy the new **agent pairing key**. |
 | Second pi terminal | Run `/web` and paste the pairing key into the prompt. |
-| Browser | Select the new session on the dashboard. Use **← Sessions** to switch agents. |
+| Browser | Select the new session on the dashboard. Use the sidebar or **☰** to switch agents. |
 
 Repeat with a fresh pairing key for each additional agent. If the second terminal asks for a **management key**, you ran a hub management command. Cancel it and run just `/web` to join.
+
+### Find and switch sessions
+
+The dashboard groups agents by working directory. Expand a project, search by session name, folder or Git branch, or select **Recent** to sort by last activity. Click **☆** to pin an agent at the top in this browser.
+
+- **Desktop:** Use **☰** to collapse or reopen the sidebar. Select **pi-remote · Sessions** to return to the full dashboard.
+- **Mobile:** Tap **☰** to open the session drawer. Tap a session to switch or tap outside to dismiss it.
+- **Attention** shows failed runs and runs that finished in another session while this tab was open. Selecting a finished session clears its notification. The list refreshes every five seconds.
+
+Switching within a tab keeps unsent drafts and reading positions in memory. Reloading the page clears them. Only the selected session streams its transcript. The sidebar shows Git branches when Git is available in a trusted project; branch changes can take a few minutes to appear.
 
 ### Restart after updating
 
