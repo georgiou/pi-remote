@@ -48,6 +48,9 @@ async function test() {
     const showExtensions = async () => {
       await page.locator('#transcript').evaluate(el => { el.scrollTop = el.scrollHeight; });
       await send({ type: 'agent', phase: 'start' });
+      await send({ type: 'usage', usage: { tokens: 25000, contextWindow: 100000, percent: 25 } });
+      assert.match(await page.locator('#context-usage').innerText(), /Context 25\.0%/);
+      assert(await page.isVisible('#context-usage'));
       await send({ type: 'custom', entries: [{ kind: 'custom', id: 'ci', customType: 'build-report',
         content: '**Checks passed.** All 24 tests passed on `main`. <img src=x>' }] });
       await send({ type: 'subagents', fleet: { totalActive: 2, entries: [
@@ -91,6 +94,7 @@ async function test() {
     await open(1);
     assert(!await page.isVisible('#fleet'));
     assert.equal(await page.locator('.custom').count(), 0);
+    assert(!await page.isVisible('#context-usage'), 'do not carry the previous session’s reading across routes');
     assert.equal(await page.inputValue('#input'), '');
     await page.fill('#input', 'another draft');
     await page.goBack();

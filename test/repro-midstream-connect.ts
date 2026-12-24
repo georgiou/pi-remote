@@ -481,8 +481,19 @@ async function checkHistory(c: ReturnType<typeof makeClient>) {
     entries.push({ id: `row${i}`, parentId: i === 1 ? null : `row${i - 1}`, type: "message",
       message: { role: "user", content: `entry-${i}.` } });
   }
+  idle = true;
+  bridgeCtx.model.contextWindow = 100;
   emit("session_tree", {});
   await waitForText(c.transcript, "entry-220.", 2000, "long branch");
+  const bar = c.byId["context-usage"];
+  await waitForText(() => bar.hidden ? "" : bar.textContent, "50.0%", 2000, "context without a prompt on paged history");
+  idle = false;
+  emit("agent_start", {});
+  await waitForText(() => c.byId.input.placeholder, "Steer", 2000, "busy before reconnect");
+  assert.ok(!bar.hidden);
+  vm.runInContext("connect()", c.sandbox);
+  await waitForText(() => bar.hidden ? "" : bar.textContent, "25.0%", 2000, "busy reconnect refreshes context before settling");
+  assert.ok(!bar.hidden);
   assert.ok(!c.transcript().includes("entry-120."));
   const { transcript } = c.byId;
   const older = c.byId["btn-older"];
@@ -505,6 +516,32 @@ async function checkHistory(c: ReturnType<typeof makeClient>) {
   await older.listeners.click();
   assert.ok(older.hidden && c.transcript().includes("entry-1."));
   assert.ok(c.transcript().indexOf("entry-20.") < c.transcript().indexOf("entry-21."));
+
+  // Pi includes only persisted messages in its context estimate. A long tool
+  // can keep the turn open well after the assistant's usage became available.
+  const originalUsage = bridgeCtx.getContextUsage;
+  let reads = 0;
+  bridgeCtx.getContextUsage = () => {
+    reads++;
+    const tokens = entries.at(-1).message.role === "toolResult" ? 47 : 38;
+    return { tokens, percent: tokens, contextWindow: 100 };
+  };
+  emit("message_end", { message: { role: "assistant", content: "working still", stopReason: "toolUse" } });
+  emit("tool_execution_start", { toolName: "bash", toolCallId: "slow", args: { command: "run tests" } });
+  // A state request can fill the cache before the next broadcast. It mustn't
+  // consume the update owed to the already connected browser.
+  const state = await c.sandbox.fetch(`/api/state?t=${TOKEN}`).then((r: Response) => r.json());
+  assert.equal(state.usage.percent, 38);
+  await waitForText(() => bar.textContent, "38.0%", 2500, "update during a long tool before turn_end");
+  assert.ok(!idle && !bar.hidden && c.byId.input.placeholder.includes("Steer"));
+  emit("tool_execution_end", { toolName: "bash", toolCallId: "slow", isError: false });
+  emit("message_end", { message: { role: "toolResult", toolName: "bash", toolCallId: "slow", content: "done" } });
+  emit("turn_end", { turnIndex: 0 });
+  emit("turn_start", { turnIndex: 1 });
+  await waitForText(() => bar.textContent, "47.0%", 2000, "next turn updates context without agent_settled");
+  assert.ok(!idle && !bar.hidden && c.byId.input.placeholder.includes("Steer"));
+  assert.equal(reads, 2);
+  bridgeCtx.getContextUsage = originalUsage;
 
   // Late history must not cross a branch switch, even if the fetch ignores abort.
   entries.at(-1).message.content = "back to latest";

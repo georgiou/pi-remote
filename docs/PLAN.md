@@ -8,6 +8,8 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ Fill in context usage after a paged connection without a new prompt. Keep the previous reading visible during a run, and refresh during long tool calls and at turn boundaries without projecting on every delta.
+
 - ✅ Render displayed native extension messages live and in history. Filter private details, hidden messages, nested tool calls and non-display content. Show tool duration and concise subagent call summaries.
 - ✅ Optional read-only pi-subagents monitor above the composer. Uses the existing v1 fleet API over `pi.events` only while someone is watching. Real pi custom command and idle fleet RPC verified; active jobs tested with synthetic events and desktop/mobile Chromium, no model calls.
 

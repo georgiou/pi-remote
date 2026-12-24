@@ -1303,11 +1303,13 @@ function finalizeStream(message) {
 
 function onMsg(d) {
   // Measure before changing the composer height or appending a tall message.
-  const follow = (d.type === "message_start" || d.type === "message_end" ||
+  const follow = (d.usage !== undefined || d.type === "message_start" || d.type === "message_end" ||
     d.type === "tool_start" || d.type === "command" || d.type === "web_status" ||
     d.type === "custom" || d.type === "subagents") && atBottom();
   if (d.usage !== undefined) showUsage(d.usage);
   switch (d.type) {
+    case "usage": // Deferred reading after a paged snapshot or a completed turn.
+      break;
     case "custom":
       renderEntries(d.entries, livePage);
       break;

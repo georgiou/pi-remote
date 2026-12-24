@@ -32,7 +32,7 @@ import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
-import type { ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
+import type { ContextUsage, ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
 export { sanitizeMessage, stripImages } from "./transcript.ts";
 
 // Shared subset of node:http and node:http2's compatibility API.
@@ -328,17 +328,50 @@ export class RemoteServer {
   private running = false;
   private activity = Date.now();
   private outcome?: "done" | "error";
-  private usageCache?: ReturnType<ExtensionContext["getContextUsage"]> | null;
+  private usageCache: ContextUsage | null = null;
+  private usageDirty = true;
+  // A snapshot can refresh the cache without notifying existing streams.
+  private usagePending = false;
+  private usageTask?: NodeJS.Immediate;
 
-  private contextUsage(ctx: ExtensionContext) {
-    if (this.usageCache === undefined) this.usageCache = safe(() => ctx.getContextUsage()) ?? null;
-    return this.usageCache;
+  // Keep the last reading during a run, but never reuse it for a new view,
+  // model or post-compaction context. Unknown counts aren't zero tokens.
+  private contextUsage(ctx: ExtensionContext, cachedOnly = false) {
+    if (!cachedOnly && this.usageDirty) {
+      this.usageCache = safe(() => ctx.getContextUsage()) ?? this.usageCache;
+      this.usageDirty = false;
+    }
+    const contextWindow = ctx.model?.contextWindow;
+    return this.usageCache ?? (contextWindow ? { contextWindow, tokens: null, percent: null } : null);
   }
 
-  // Invalidate even with no viewers, but avoid pi's full session projection
-  // until a browser actually needs it. All subscribers share one result.
+  private cancelUsage(): void {
+    this.usagePending = false;
+    clearImmediate(this.usageTask);
+    this.usageTask = undefined;
+  }
+
+  // Pi projects the entire branch. Write paged hello first, then do one
+  // shared read for all viewers, never one per tool or streaming delta.
+  private deferUsage(): void {
+    if ((!this.usageDirty && !this.usagePending) || this.usageTask || !this.clients.size) return;
+    this.usageTask = setImmediate(() => {
+      this.usageTask = undefined;
+      this.usagePending = false;
+      if (!this.bridge || !this.clients.size) return;
+      const usage = this.contextUsage(this.bridge.ctx);
+      if (usage) this.forward({ type: "usage", usage });
+    }).unref();
+  }
+
+  private resetUsage(): void {
+    this.cancelUsage();
+    this.usageCache = null;
+    this.usageDirty = true;
+  }
+
   refreshUsage(ctx: ExtensionContext) {
-    this.usageCache = undefined;
+    this.resetUsage();
     return this.clients.size ? this.contextUsage(ctx) : null;
   }
   private pingTimer?: ReturnType<typeof setInterval>;
@@ -387,7 +420,7 @@ export class RemoteServer {
     this.stopWatching();
     this.bridge?.dispose?.();
     this.bridge = undefined;
-    this.usageCache = undefined;
+    this.resetUsage();
     this.changingModel = false;
     this.liveUsers = new WeakMap();
     this.historyCursors.clear();
@@ -407,7 +440,7 @@ export class RemoteServer {
 
   refresh(reason: string): void {
     this.stopWatching();
-    this.usageCache = undefined;
+    this.resetUsage();
     if (reason === "tree" || reason === "sync") this.historyCursors.clear();
     if (reason === "tree") {
       this.outcome = undefined;
@@ -553,7 +586,11 @@ export class RemoteServer {
 
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
   forward(event: Record<string, unknown>, except?: ServerResponse): void {
-    if (event.type === "message_end" || event.type === "custom" || event.type === "agent" && event.phase === "start") this.usageCache = undefined;
+    if (event.type === "message_end" || event.type === "custom") {
+      this.usageDirty = true;
+      this.usagePending = this.hasViewers;
+    } else if (event.type === "agent" && event.phase === "start") this.usageDirty = true;
+    if (event.type === "turn" && event.phase === "end") this.deferUsage();
     // The hub only polls summaries for background agents (no SSE subscribers).
     if (this.hub && this.running) {
       if (event.type === "agent" || event.type === "tool_start") this.activity = Date.now();
@@ -597,10 +634,16 @@ export class RemoteServer {
   // Idle pi.sendMessage() appends to the branch without calling extension
   // message hooks. Use one cheap leaf check per watched view, not per tab.
   private startWatching(): void {
+    this.deferUsage();
     if (this.customTimer || !this.clients.size || !this.bridge) return;
     const { ctx, pi } = this.bridge;
     this.customLeaf = safe(() => ctx.sessionManager.getLeafEntry()?.id) ?? null;
-    this.customTimer = setInterval(() => safe(() => this.syncCustom()), 1000).unref();
+    this.customTimer = setInterval(() => safe(() => {
+      this.syncCustom();
+      // A tool can run for minutes between message_end and turn_end. Read
+      // dirty usage after pi has committed the message, not on every delta.
+      this.deferUsage();
+    }), 1000).unref();
     if (pi.events) {
       this.subagents = safe(() => watchSubagents(pi.events, ctx.sessionManager.getSessionId(), fleet => {
         if (JSON.stringify(this.fleet) === JSON.stringify(fleet)) return;
@@ -611,6 +654,7 @@ export class RemoteServer {
   }
 
   private stopWatching(): void {
+    this.cancelUsage();
     clearInterval(this.customTimer);
     this.customTimer = undefined;
     this.customLeaf = null;
@@ -763,7 +807,7 @@ export class RemoteServer {
       thinkingLevel: ctx.thinkingLevel ?? null,
       busy: safe(() => !ctx.isIdle()) ?? false,
       // Pi's context estimator itself walks and projects the full branch.
-      usage: older ? this.usageCache ?? null : this.contextUsage(ctx),
+      usage: this.contextUsage(ctx, !!older),
       older,
       fleet: this.fleet,
       toolPreviews: Array.from(this.previews, ([toolCallId, slot]) => ({ toolCallId, text: slot.sent })).filter((p) => p.text),

@@ -236,6 +236,9 @@ async function checkExtensions() {
     assert.equal(hello.fleet.totalActive, 2);
     assert(!JSON.stringify(hello).includes("secret"));
     assert.equal((await a.next()).data.type, "clients");
+    for (const client of [a, b]) {
+      assert.deepEqual((await client.next()).data, { type: "usage", usage: hello.usage }, "share the new reading after custom messages");
+    }
     assert.equal(requests.length, 3, "one watcher across both browsers");
     server.subagentActivity("subagent_workflow");
     assert(await waitFor(() => requests.length === 4, 2000));
@@ -279,12 +282,18 @@ async function checkHistoryAndPreviews() {
   let reads = 0, projections = 0, leaf = "m9999";
   bridge.ctx.sessionManager.getLeafEntry = () => rows.get(leaf);
   bridge.ctx.sessionManager.getEntry = (id: string) => { reads++; return rows.get(id); };
-  bridge.ctx.getContextUsage = () => { projections++; return { tokens: 1 }; };
+  bridge.ctx.model.contextWindow = 100;
+  const reading = { tokens: 42, percent: 42, contextWindow: 100 };
+  bridge.ctx.getContextUsage = () => { projections++; return reading; };
   const server = new RemoteServer(bridge, { port: BASE_PORT + 600, bind: "127.0.0.1" });
   const { port, token } = await server.start();
   const base = `http://127.0.0.1:${port}`;
   assert.equal(server.refreshUsage(bridge.ctx), null);
   assert.equal(projections, 0, "no context projection while unwatched");
+  const pending = { tokens: null, percent: null, contextWindow: 100 };
+  assert.deepEqual(server.snapshot(100).usage, pending);
+  assert.ok(reads <= 102 && !projections, "first page doesn't block on full context projection");
+  reads = 0;
   let inspected = false;
   server.preview("idle", { get content() { inspected = true; return []; } });
   assert.equal(inspected, false, "no partial processing when no clients are connected");
@@ -294,7 +303,9 @@ async function checkHistoryAndPreviews() {
     assert.equal(hello.entries.length, 101);
     assert.equal(hello.entries[0].id, "m9899");
     assert.equal(hello.older, "m9898");
-    assert.ok(reads <= 102 && !projections, "no full branch scan or context projection for SSE");
+    assert.deepEqual(hello.usage, pending);
+    assert.deepEqual((await stream.next()).data, { type: "usage", usage: reading }, "fill in the bar without a prompt");
+    assert.equal(projections, 1);
     const view = hello.viewId;
     const path = `/api/history?cursor=${hello.older}`;
     assert.equal((await req(base, path, { view })).status, 401);
@@ -310,13 +321,19 @@ async function checkHistoryAndPreviews() {
     assert.equal(previous.body.entries.at(-1).id, "m9898", "appends do not move the cursor");
     assert.ok(previous.body.entries.at(-1).content[0].placeholder);
     assert.ok(!JSON.stringify(previous.body).includes("secret"));
-    assert.ok(reads <= 205 && !projections, "paging doesn't revisit the live tail");
-    assert.deepEqual(server.refreshUsage(bridge.ctx), { tokens: 1 });
-    assert.deepEqual(server.snapshot(100).usage, { tokens: 1 }, "paged reconnect reuses settled usage");
+    assert.ok(reads <= 205, "paging doesn't revisit the live tail");
+    assert.deepEqual(server.snapshot(100).usage, reading, "paged reconnect reuses settled usage");
     const full = (await req(base, "/api/state", { token })).body;
     assert.equal(projections, 1, "snapshots share one context projection");
     assert.equal(full.entries.length, 10000, "direct API retains the full filtered branch");
     assert.equal(full.older, null);
+    server.forward({ type: "agent", phase: "start" });
+    assert.equal((await stream.next()).data.phase, "start");
+    assert.deepEqual(server.snapshot(100).usage, reading, "run start keeps the last reading visible");
+    server.forward({ type: "turn", phase: "end" });
+    assert.equal((await stream.next()).data.type, "turn");
+    assert.deepEqual((await stream.next()).data, { type: "usage", usage: reading });
+    assert.equal(projections, 2);
 
     // Thousands of snapshots and interleaved calls share one small text frame.
     for (let i = 0; i < 2000; i++) server.preview("a", { content: [{ type: "text", text: `old ${i}` }] });
@@ -338,6 +355,8 @@ async function checkHistoryAndPreviews() {
     const changed = (await stream.next()).data;
     assert.equal(changed.type, "session_changed", "no duplicate preview for unchanged output");
     assert.equal(changed.snapshot.entries.length, 100);
+    assert.deepEqual(changed.snapshot.usage, pending, "don't show another branch's reading");
+    assert.deepEqual((await stream.next()).data, { type: "usage", usage: reading });
     assert.deepEqual(changed.snapshot.toolPreviews, []);
     assert.equal((await req(base, path, { token, view })).status, 412);
     assert.equal((await req(base, path, { token, view: changed.snapshot.viewId })).status, 400);
