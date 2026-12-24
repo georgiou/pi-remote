@@ -43,6 +43,14 @@ Run `/web hub status` in that same terminal. Open a displayed address and sign i
 
 ### Connect another agent
 
+Run `/web` in each additional pi session, or start it with `pi --web`. By default, agents using the same pi home join the running hub automatically. Select the new session in the dashboard or sidebar.
+
+**Local pairing trusts your OS account.** Any process with access to the private `remote/join.sock` can register an agent. Each gets a separate in-memory key, not browser access, control over other sessions or hub management. If you share your pi home with untrusted sandboxes, use manual pairing instead.
+
+### Require manual pairing
+
+Set `"hub": { "pairing": "manual" }` in `~/.pi/agent/extensions/pi-remote.json` on the hub and joining agents. With a shared pi home, edit just one file. To change the running hub's policy, use `/web hub stop` then `/web hub start`; `/web hub restart` preserves the current settings.
+
 | Where | What to do |
 |---|---|
 | First pi terminal | Run `/web hub pair` and copy the new **agent pairing key**. |
@@ -70,14 +78,14 @@ After `pi update git:github.com/georgiou/pi-remote`, run these commands in the l
 /web hub restart
 ```
 
-The background hub reloads its code, keeping the same addresses, browser login, management key and agent pairings **in memory only**. Agents retry every five seconds. Leave browser tabs open; if an agent was unavailable during the restart, select it again on the dashboard. Refresh the page for updated browser code. Running agents need their own `/reload` only to pick up agent-side code changes.
+The background hub reloads its code, keeping the same addresses, browser login, management key and agent pairings **in memory only**. Disconnected agents watch for the hub socket to return and reconnect with a short randomized delay. If the socket is missing, they also check every five minutes. If watching is unavailable, retries back off to at most one minute. Leave browser tabs open; if an agent was unavailable during the restart, select it again on the dashboard. Refresh the page for updated browser code. Running agents need their own `/reload` only to pick up agent-side code changes.
 
 **First upgrade from a version without `hub restart`:** the old worker can't hand off its keys. Stop and start it once and pair the agents again. After that, use `/web hub restart` instead of stop/start. A crash, reboot or explicit stop still loses interactive pairings.
 
 ### Disconnect or stop
 
 - `/web stop` or quitting pi disconnects **only that agent**. In the browser, choose **⋯ → Disconnect**.
-- `/web hub stop` shuts down the **entire background hub**. It doesn't quit the pi sessions.
+- `/web hub stop` shuts down the **entire background hub**. Running local agents, including the launching agent, keep retrying. Use `/web stop` on any agent that should stay disconnected.
 - To manage the hub after the first pi session exits, run `/web hub status`, `/web hub pair`, `/web hub restart` or `/web hub stop` in another pi terminal and enter the saved management key when prompted.
 
 If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separate terminal. That pi session isn't shared. Use `/web status`, `/web pair` and `/web stop` there. Unlike a background hub, it stops when you quit that terminal's pi process.
@@ -127,7 +135,7 @@ To change the defaults, edit `~/.pi/agent/extensions/pi-remote.json` (or `<agent
 
 ### Choose what `/web` does
 
-If a hub exists, `/web` asks for an agent pairing key. Otherwise, `hub.autoStart` controls `/web`, `/web start`, `/web restart` and `pi --web`:
+If a hub exists, `/web` joins automatically by default (`hub.pairing: "local"`). An explicit `PI_REMOTE_HUB_PAIR` takes precedence. To require a key, [configure manual pairing](#require-manual-pairing). Otherwise, `hub.autoStart` controls `/web`, `/web start`, `/web restart` and `pi --web`:
 
 | Value | When no hub is running |
 |---|---|
@@ -147,7 +155,7 @@ Use `/web standalone` to bypass discovery regardless of this setting. Running pl
 
 Omit `bind` for both loopback addresses. The hub never inherits top-level settings. `--web-bind` and `--web-port` override the corresponding settings at launch. A trusted project's `.pi/pi-remote.json` can change **only the standalone port**.
 
-Use `/web restart` to repeat discovery for the current agent. `/web hub restart` keeps the running hub's settings. To apply new network settings or rotate credentials, run `/web hub stop` followed by `/web hub start`. This clears interactive pairings. Generate new keys and use `/web restart` in the other agents to rejoin.
+Use `/web restart` to repeat discovery for the current agent. `/web hub restart` keeps the running hub's settings. To apply new network settings or rotate credentials, run `/web hub stop` followed by `/web hub start`. This clears interactive pairings. **Local agents automatically rejoin** a new local hub at the same socket, even after a crash. They don't start a replacement hub themselves. Open the dashboard again to select the new session URLs and use `/web hub status` in the new launching terminal for the current login. With manual pairing, generate new keys and use `/web restart` in the other agents. Explicit `PI_REMOTE_HUB_PAIR` keys are never replaced automatically.
 
 For fixed credentials, use a different long random secret for each purpose. Generate one at a time in a trusted shell:
 
@@ -176,7 +184,7 @@ Use the generator above for each management and pairing key. Never share the man
 
 - **Background hub won't start:** Check `node -v`. The launcher checks `PI_REMOTE_NODE`, then looks for `node` on pi's `PATH`, then tries pi's own executable. To select a specific Node installation, run `PI_REMOTE_NODE="$(command -v node)" pi`. Use the Git install above rather than a package under `node_modules`.
 - **Port already in use:** Stop the other listener or launch with `pi --web --web-port 4174`.
-- **Pairing fails:** Check that both sessions see the same socket and that you're using a fresh agent pairing key. Never remove `hub.sock` unless you've verified that no hub is running. Unsafe permissions or failed authentication stop startup rather than opening another listener.
+- **Pairing fails:** Check that both sessions use the same pairing policy and socket directory. Local mode needs `join.sock` as well as `hub.sock`. If the hub predates local pairing, update it and run `/web hub stop` then `/web hub start`. In manual mode, use a fresh agent key. Never remove either socket unless you've verified that no hub is running. Unsafe permissions or failed authentication stop startup rather than opening another listener.
 - **Lost the management key:** If the original pi process is still running, use `/web hub status` there. Otherwise, identify and verify the correct `extensions/hub-worker.ts` process before sending it `SIGTERM`. Start a new hub and pair the agents again.
 
 ## Update or uninstall

@@ -4,7 +4,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { connect } from "node:tls";
 import { CONTROL_PROTOCOL, hubPresent, newKey, transport, type HubAction } from "./hub.ts";
-import type { RemoteServer, ServerOptions } from "./server.ts";
+import type { RemoteServer, HubOptions } from "./server.ts";
 
 // Recheck on every launch: a package manager can replace node while pi is
 // running. Resolve in the parent so the worker still gets a clean environment.
@@ -26,7 +26,7 @@ export function hubNode(env: NodeJS.ProcessEnv = process.env): string {
 
 export interface Launch {
   path: string;
-  options: ServerOptions;
+  options: HubOptions;
   pairs: string[];
   admin: string;
 }
@@ -34,7 +34,7 @@ export interface Launch {
 /** Keep IPC until the initiating agent has actually joined. If the parent
  * disappears or pairing fails before commit the worker shuts itself down. */
 export async function launchHub(
-  path: string, options: ServerOptions, pairs: string[], makeAgent: (pair: string) => RemoteServer,
+  path: string, options: HubOptions, pairs: string[], makeAgent: (pair: string) => RemoteServer,
 ): Promise<{ admin: string; agent: RemoteServer }> {
   const admin = process.env.PI_REMOTE_HUB_ADMIN ?? newKey();
   let agent: RemoteServer | undefined;

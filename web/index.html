@@ -1662,7 +1662,7 @@ function createSidebar() {
     toggle.classList.toggle("alert", needs > 0);
     toggle.title = needs ? `Sessions needing attention: ${needs}` : "Sessions";
     status.textContent = rows.length ? `${rows.length} connected · ${rows.filter(s => s.busy).length} running` + (needs ? ` · ${needs} alert${needs === 1 ? "" : "s"}` : "")
-      : "No agents connected. Run /web hub pair (or /web pair in a dedicated hub), then /web in another agent.";
+      : "No agents connected. Run /web in pi. If prompted for a key, use /web hub pair (or /web pair in a dedicated hub).";
     const q = search.value.trim().toLowerCase(), mode = filter.value;
     const recent = mode === "recent";
     const visible = rows.filter(s => {

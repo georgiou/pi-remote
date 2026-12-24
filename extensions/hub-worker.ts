@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import { HubServer, type HubHandoff } from "./hub.ts";
 import type { Launch } from "./background.ts";
 
-type Startup = Launch & { routes?: HubHandoff["routes"] };
+type Startup = Launch & Partial<Pick<HubHandoff, "routes" | "automatic">>;
 
 // The old worker chooses its own installed entry point. Management callers
 // cannot supply code, arguments, environment, credentials or a destination.
@@ -56,6 +56,7 @@ async function run(config: Startup): Promise<void> {
   const { path, options, pairs, admin, routes } = config;
   const hub = new HubServer(path, options, pairs, admin);
   if (routes) hub.restoreRoutes(routes);
+  for (const id of config.automatic ?? []) hub.trackLocal(id);
   const pair = routes ? undefined : hub.pair();
   const starting = hub.start();
   const shutdown = async () => {

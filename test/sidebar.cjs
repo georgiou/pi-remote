@@ -76,7 +76,7 @@ async function test() {
     assert(!await page.isVisible('#dashboard'));
     await page.click('#nav-toggle');
     await page.setViewportSize({ width: 360, height: 720 });
-    assert(!await page.isVisible('#dashboard'));
+    await page.locator('#dashboard').waitFor({ state: 'hidden' }); // matchMedia fires asynchronously
     await page.click('#nav-toggle');
     await snap('drawer');
     assert(await page.locator('#workspace').evaluate(el => el.inert));

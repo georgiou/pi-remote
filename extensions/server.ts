@@ -76,6 +76,10 @@ export interface ServerOptions {
   token?: string;
 }
 
+export interface HubOptions extends ServerOptions {
+  pairing?: "manual" | "local";
+}
+
 export interface ServerInfo {
   port: number;
   /** Every address the server listens on (e.g. tailscale v4 + v6; loopback v4 + v6 by default). */
@@ -133,7 +137,7 @@ export interface RemoteConfig {
   port?: number;
   bind?: string;
   token?: string;
-  hub?: ServerOptions & { autoStart?: "ask" | "always" | "never" };
+  hub?: HubOptions & { autoStart?: "ask" | "always" | "never" };
 }
 
 /** Result of reading one config file. */
@@ -171,6 +175,9 @@ export function readConfigFile(p: string): ConfigFileRead {
       if (!hub || typeof hub !== "object" || Array.isArray(hub)) {
         return { value, missing: false, hubError: "hub must be an object" };
       }
+      if (hub.pairing !== undefined && hub.pairing !== "manual" && hub.pairing !== "local") {
+        return { value, missing: false, hubError: "hub.pairing must be manual or local" };
+      }
       if (hub.autoStart !== undefined && !["ask", "always", "never"].includes(hub.autoStart)) {
         return { value, missing: false, hubError: "hub.autoStart must be ask, always or never" };
       }
@@ -186,6 +193,7 @@ export function readConfigFile(p: string): ConfigFileRead {
       }
       value.hub = {};
       if (hub.autoStart !== undefined) value.hub.autoStart = hub.autoStart;
+      if (hub.pairing !== undefined) value.hub.pairing = hub.pairing;
       if (hub.bind !== undefined) value.hub.bind = hub.bind;
       if (hubPort !== undefined) value.hub.port = hubPort;
       if (hub.token !== undefined) value.hub.token = hub.token;

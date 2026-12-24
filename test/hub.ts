@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HubLink, HubServer, hubBinds, hubPresent } from "../extensions/hub.ts";
+import { HubLink, HubServer, hubBinds, hubPresent, localPair } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
 import { hubNode, launchHub, manageHub } from "../extensions/background.ts";
 
@@ -19,6 +19,7 @@ delete process.env.PI_REMOTE_HUB_PAIR;
 delete process.env.PI_REMOTE_HUB_TOKEN;
 delete process.env.PI_REMOTE_HUB_ADMIN;
 const socket = join(agentDir, "remote/hub.sock");
+const joinSocket = join(agentDir, "remote/join.sock");
 const settings = join(agentDir, "extensions/pi-remote.json");
 const project = join(dir, ".pi");
 const standaloneToken = "test-standalone-key";
@@ -101,16 +102,17 @@ async function background() {
   } finally { if (worker.connected) worker.disconnect(); }
   const owner = agent("owner"), other = agent("other");
   const admin = process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
-  const configure = (autoStart?: unknown, hubPort = port) => writeFileSync(settings, JSON.stringify({
-    bind: "127.0.0.1", token: standaloneToken, hub: { autoStart, port: hubPort, bind: "127.0.0.1" },
+  const configure = (autoStart?: unknown, hubPort = port, pairing?: unknown) => writeFileSync(settings, JSON.stringify({
+    bind: "127.0.0.1", token: standaloneToken, hub: { autoStart, pairing, port: hubPort, bind: "127.0.0.1" },
   }));
-  writeFileSync(join(project, "pi-remote.json"), JSON.stringify({ port: port + 2, hub: { autoStart: "always" } }));
+  writeFileSync(join(project, "pi-remote.json"), JSON.stringify({ port: port + 2, hub: { autoStart: "always", pairing: "local" } }));
   const get = (url: string, key = "", method = "GET") => fetch(url, { method,
     headers: { connection: "close", authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(3000),
   });
   try {
     configure();
     assert.match(await owner.run("config"), /hub\.autoStart: ask\s+\[default\]/);
+    assert.match(await owner.run("config"), /hub\.pairing: local\s+\[default\]/);
     await owner.start(); // --web, Esc
     assert.match(owner.notes.at(-1)!, /cancelled/);
     assert.deepEqual(owner.prompts[0], ["Start a background hub and connect", "Start standalone", "Cancel"]);
@@ -166,12 +168,14 @@ async function background() {
     await owner.run("stop");
     assert.equal(owner.prompts.length, prompts);
 
-    configure("ask");
+    configure("ask", port, "manual");
     owner.choose(0);
     const started = await owner.run("start");
     assert.match(started, /connected to background hub/);
     assert.equal(owner.prompts.length, prompts + 1);
     assert(hubPresent(socket));
+    assert(!existsSync(joinSocket), "project settings cannot enable local pairing");
+    await assert.rejects(localPair(socket), /unavailable/);
     delete process.env.PI_REMOTE_HUB_ADMIN;
     const info = await owner.run("hub status");
     const browser = info.match(/Network key: ([^\n]+)/)?.[1];
@@ -190,12 +194,12 @@ async function background() {
       await assert.rejects(manageHub(socket, denied, "stop"), /authentication failed/);
       await assert.rejects(manageHub(socket, denied, "restart"), /authentication failed/);
     }
-    configure("always");
+    configure("always", port, "manual");
     await other.start(admin); // Management credentials cannot register an agent.
     assert.match(other.notes.at(-1)!, /authentication failed/);
     assert(!other.events.has("input"));
     assert.equal((await list()).length, 1);
-    configure("never"); // Existing hub wins regardless of policy.
+    configure("never", port, "manual"); // Existing hub wins regardless of policy.
     await other.start(pair);
     assert.equal(other.prompts.length, 0);
     await until(async () => (await list()).length === 2);
@@ -254,7 +258,71 @@ async function background() {
     assert.match(await other.run("hub start"), /connected to background hub/);
     assert.match(await other.run("hub stop"), /background hub stopped/);
     await until(async () => !existsSync(socket));
-    console.log("ok — ask/always/never, background startup, admin isolation, pairing and independent lifetime");
+    await other.run("stop"); // Stop the pending local reconnect before testing new launches.
+    for (const invalid of [true, null, "", "auto"]) {
+      configure("always", port, invalid);
+      assert.match(await other.run("start"), /hub\.pairing must/);
+    }
+    configure("always", port, "local");
+    assert.match(await other.run("config"), /hub\.pairing: local\s+\[global\]/);
+    configure("always"); // No pairing option needed on the hub or joining agents.
+    writeFileSync(joinSocket, "keep");
+    assert.match(await other.run("start"), /private/);
+    assert.equal(readFileSync(joinSocket, "utf8"), "keep");
+    unlinkSync(joinSocket);
+    assert.match(await other.run("start"), /connected to background hub/);
+    assert(hubPresent(joinSocket));
+    const auto = agent("auto"), second = agent("second"), explicit = agent("explicit"), replacement = agent("replacement");
+    try {
+      const network = (await manageHub(socket, admin, "status")).key!;
+      const firstKey = await localPair(socket);
+      assert.notEqual(firstKey, await localPair(socket));
+      assert.equal((await get(base, firstKey)).status, 401);
+      await assert.rejects(manageHub(socket, firstKey, "status"), /authentication failed/);
+      assert.equal((await get(base + "/api/join", network)).status, 404);
+      auto.ctx.hasUI = false;
+      chmodSync(joinSocket, 0o666);
+      assert.match(await auto.run("start"), /private/);
+      chmodSync(joinSocket, 0o600);
+      process.env.PI_REMOTE_HUB_PAIR = randomBytes(32).toString("base64url");
+      assert.match(await auto.run("start"), /authentication failed/);
+      delete process.env.PI_REMOTE_HUB_PAIR;
+      configure("always", port, "manual");
+      assert.match(await auto.run("start"), /hub detected/);
+      configure();
+      await Promise.all([auto.start(), second.start()]);
+      assert(auto.events.has("input") && second.events.has("input"));
+      assert.equal((await manageHub(socket, admin, "status")).agents, 3);
+      assert.match(await other.run("hub restart"), /background hub restarted/);
+      await until(async () => (await manageHub(socket, admin, "status")).agents === 3, 9000);
+      assert(hubPresent(joinSocket));
+      const explicitKey = (await other.run("hub pair")).split(": ")[1];
+      process.env.PI_REMOTE_HUB_PAIR = explicitKey;
+      await explicit.start();
+      delete process.env.PI_REMOTE_HUB_PAIR;
+      assert.equal((await manageHub(socket, admin, "status")).agents, 4);
+      assert.match(await other.run("hub stop"), /background hub stopped/);
+      await until(async () => !existsSync(socket) && !existsSync(joinSocket));
+      await second.run("stop");
+      // Let any pending unlink notification drain. The hub is absent, so
+      // recovery now depends on a directory event, not the five-minute timer.
+      await sleep(700);
+      assert(!existsSync(socket) && !existsSync(joinSocket));
+      assert.match(await replacement.run("hub start"), /connected to background hub/);
+      const fresh = (await manageHub(socket, admin, "status")).key!;
+      assert.notEqual(fresh, network);
+      assert.equal((await get(base, network)).status, 401);
+      const names = async () => (await (await get(base + "/api/sessions", fresh)).json()).sessions.map((s: any) => s.name).sort();
+      await until(async () => (await names()).length >= 3, 3000);
+      assert.deepEqual(await names(), ["auto", "other", "replacement"], "local agents including the first re-pair, stopped and explicit-key agents do not");
+      assert.match(await explicit.run("status"), /reconnecting/);
+      assert.match(await replacement.run("hub stop"), /background hub stopped/);
+      await until(async () => !existsSync(socket) && !existsSync(joinSocket));
+    } finally {
+      delete process.env.PI_REMOTE_HUB_PAIR;
+      await Promise.all([auto.quit(), second.quit(), explicit.quit(), replacement.quit()]);
+    }
+    console.log("ok — startup policy, pairing, admin isolation, restart, socket wake-up and cancellation");
   } finally {
     await Promise.all([owner.quit(), other.quit()]);
     if (existsSync(socket)) await manageHub(socket, admin, "stop").catch(() => {});
@@ -294,6 +362,7 @@ async function run() {
     assert.equal(hubPresent(socket), false);
     await hub.start();
     assert.equal(hubPresent(socket), true, hub.notes.join(" "));
+    assert(hubPresent(joinSocket), "foreground hubs default to local pairing");
     assert.equal(lstatSync(socket).mode & 0o777, 0o600);
     assert.equal(lstatSync(join(agentDir, "remote")).mode & 0o777, 0o700);
     assert.throws(() => new HubServer(socket, { bind: "0.0.0.0" }), /loopback/);
@@ -321,7 +390,7 @@ async function run() {
     writeFileSync(settings, "{");
     assert.match(await hub.run("restart"), /expected a JSON object/);
     assert((await hub.run("status")).includes(key));
-    configure({ port });
+    configure({ port, pairing: "manual" }); // Exercise manual clients against a local-capable hub.
     assert(!hub.notes[0].includes(key));
     const first = (await hub.run("pair")).split(": ")[1];
     const second = (await hub.run("pair")).split(": ")[1];
