@@ -8,10 +8,14 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
+- ✅ Recover from stale management keys, recheck the launcher's Node path during worker replacement, list and revoke manual pairings, and roll back failed listener changes.
+- ✅ Bound sidebar navigation state, recover from socket directory replacement, and share context projections across viewers without computing event updates for unwatched agents.
+- ✅ Reclaim disconnected local pairing slots under pressure, reuse active credentials during agent restarts, and upgrade incompatible links on `/reload`. Legacy worker handoffs retain manual pairing.
+- ✅ Remove Git subprocesses and branch labels: pi exposes Git branch information only to a custom footer.
 - ✅ Disconnected agents watch the Unix socket directory, with staggered reconnects and exponential backoff. Five-minute safety check for missing sockets, one-minute polling cap when watching is unavailable.
 - ✅ Previously connected local agents re-pair automatically after a cold hub replacement. Manual and explicit keys never switch to automatic pairing.
 - ✅ `hub.pairing` defaults to `"local"`: issue fresh agent credentials over a private Unix socket. Set `"manual"` for untrusted same-user environments. `hub.autoStart` still defaults to `"ask"`.
-- ✅ Project dashboard, collapsible desktop sidebar and mobile drawer with search, pins, Git branch, recent activity and attention filters. One transcript stream per tab; preserve drafts and reading positions when switching agents. Optional Chromium regression: `node test/sidebar.cjs` with Playwright on `NODE_PATH`.
+- ✅ Project dashboard, collapsible desktop sidebar and mobile drawer with search, pins, recent activity and attention filters. One transcript stream per tab; preserve drafts and reading positions when switching agents. Optional Chromium regression: `node test/sidebar.cjs` with Playwright on `NODE_PATH`.
 
 ## v0.6.0, pi 1.10.0
 

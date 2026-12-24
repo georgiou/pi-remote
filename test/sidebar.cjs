@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8').replace('<body>', '<body data-hub>');
 const sessions = ['Improve dashboard', 'Review authentication', 'Fix mobile navigation', 'Deploy preview', ''].map((name, i) => ({
   id: `00000000-0000-4000-8000-00000000000${i}`, name, cwd: '/work/' + ['pi-remote', 'pi-remote', 'website', 'infrastructure', 'website'][i],
-  branch: ['sidebar', 'main', 'mobile', 'deploy', 'main'][i], busy: i === 2, outcome: i === 3 ? 'error' : undefined,
+  busy: i === 2, outcome: i === 3 ? 'error' : undefined,
   activity: Date.now() - i * 100000,
 }));
 

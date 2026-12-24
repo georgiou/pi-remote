@@ -35,12 +35,15 @@ export const transport = {
 } as const;
 export const newKey = () => randomBytes(32).toString("base64url");
 export const CONTROL_PROTOCOL = "pi-remote-control/1";
-export type HubAction = "status" | "pair" | "stop" | "restart";
+export type HubAction = "status" | "pair" | "pairs" | `revoke:${string}` | "stop" | "restart";
+const managementId = /^admin:(?:status|pair|pairs|revoke:[a-f0-9]{16}|stop|restart)$/;
+export const pairId = (key: string) => identity(key).slice(0, 16);
 
 // Only passed over the inherited worker IPC pipe, never the management socket.
 export interface HubHandoff {
   pairs: string[];
   automatic: string[];
+  idleLocal: string[];
   routes: { identity: string; id: string; link: string }[];
 }
 // Give the existing per-request token check a fresh credential bound to
@@ -53,7 +56,9 @@ function identity(key: string): string {
 }
 
 export const DEFAULT_PAIRING = "local";
+const capacityError = "pairing limit reached (64); disconnect a local agent or stop/start to clear manual pairings";
 const joinPath = (path: string) => join(dirname(path), "join.sock");
+export const offersLocalPairing = (path: string) => hubPresent(joinPath(path));
 
 /** Same-user bootstrap only. This socket has no command protocol:
  * it returns one new, agent-only credential and closes. The subsequent link
@@ -86,6 +91,20 @@ export async function localPair(path: string): Promise<string> {
 /** One outbound connection. HTTP/2 multiplexes the fixed pi operations and
  * SSE streams backwards over it. The agent's HTTP server never calls listen. */
 export class HubLink {
+  // Bump only for changes that need a new server/link on /reload. Ordinary
+  // reloads retain the live connection, browser route and in-flight requests.
+  static readonly revision = 1;
+  readonly revision = HubLink.revision;
+
+  static resume(previous: HubLink): HubLink {
+    // v0.6 links have a key but no localConfig: keep them manual. Transfer
+    // only the connection credentials, never the old pi context or timers.
+    identity(previous.key);
+    const link = new HubLink(previous.path, previous.key, previous.localConfig);
+    link.active = true;
+    return link;
+  }
+
   // A fresh pairing using the same key must not inherit an open browser tab.
   readonly linkId = randomUUID();
   private socket?: tls.TLSSocket;
@@ -103,6 +122,10 @@ export class HubLink {
     this.path = path;
     this.key = key;
     this.localConfig = localConfig;
+  }
+
+  matches(previous: HubLink): boolean {
+    return this.path === previous.path && this.key === previous.key && this.localConfig === previous.localConfig;
   }
 
   // Only links originally paired automatically can acquire another key.
@@ -164,19 +187,27 @@ export class HubLink {
         resolve();
       });
     });
-    await connect(this.key);
+    try { await connect(this.key); }
+    catch (err) {
+      // Only a previously established link may survive a failed first dial
+      // (e.g. the hub has not processed the old socket's close yet).
+      if (!this.active) throw err;
+      this.schedule(reconnect);
+    }
   }
 
   // One wait at a time. Watch the directory, not the socket inode which is
   // replaced on restart. A watch is only a hint: connect revalidates the path.
   private schedule(connect: () => Promise<void>): void {
     if (!this.active || this.cancelRetry) return;
-    let watcher: FSWatcher | undefined;
+    let watcher: FSWatcher | undefined, parent: FSWatcher | undefined;
     let timer: NodeJS.Timeout;
     const unwatch = () => {
       const old = watcher;
       watcher = undefined;
       old?.close();
+      parent?.close();
+      parent = undefined;
     };
     const cancel = this.cancelRetry = () => {
       clearTimeout(timer);
@@ -201,16 +232,26 @@ export class HubLink {
       unwatch();
       backoff(60_000);
     };
+    const wake = () => {
+      if (!watcher) return;
+      unwatch(); // Coalesce unlink/create/chmod and stagger returning agents.
+      this.retryDelay = 1000;
+      wait(150 + Math.floor(Math.random() * 350));
+    };
     try {
       hubPresent(this.path); // Reject unsafe directories before registering.
       const dir = dirname(this.path);
+      // A watch follows an inode, not a pathname. Catch replacement of the
+      // directory itself even on platforms where the child watch stays open.
+      parent = watch(dirname(dir), { persistent: false }, (event, file) => {
+        if (event === "rename" && (!file || file === basename(dir))) wake();
+      });
+      parent.on("error", fallback);
+      parent.on("close", fallback);
       watcher = watch(dir, { persistent: false }, (event, file) => {
         if (!watcher) return;
-        if (event === "rename" && file === basename(dir)) return fallback();
-        if (file && file !== basename(this.path) && file !== "join.sock") return;
-        unwatch(); // Coalesce unlink/create/chmod and stagger returning agents.
-        this.retryDelay = 1000;
-        wait(150 + Math.floor(Math.random() * 350));
+        if (event === "rename" && file === basename(dir)) return wake();
+        if (!file || file === basename(this.path) || file === "join.sock") wake();
       });
       watcher.on("error", fallback);
       watcher.on("close", fallback);
@@ -261,7 +302,6 @@ function summary({ id, channel, token }: Peer, continuity = false) {
         const label = (v: unknown) => typeof v === "string" ? v.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, 512) : "";
         resolve({
           id, name: label(data.name), cwd: label(data.cwd), busy: data.busy === true,
-          branch: label(data.branch).slice(0, 160),
           activity: Number.isSafeInteger(data.activity) && data.activity > 0 && data.activity <= Date.now() ? data.activity : 0,
           outcome: data.outcome === "error" || data.outcome === "done" ? data.outcome : undefined,
         });
@@ -314,6 +354,7 @@ export class HubServer {
   private readonly listeners: net.Server[] = [];
   private readonly localPairing: boolean;
   private readonly automatic = new Map<string, NodeJS.Timeout | undefined>();
+  private readonly idleLocal = new Set<string>();
   private readonly binds: string[];
   private readonly port: number;
   private listing?: Promise<unknown>;
@@ -345,19 +386,54 @@ export class HubServer {
   pair(key = newKey()): string {
     if (key === this.key) throw new Error("hub.token must differ from agent pairing keys");
     if (key === this.admin) throw new Error("management and pairing keys must differ");
-    if (this.pairs.size >= 64) throw new Error("too many pairings; restart the hub");
-    this.pairs.set(identity(key), Buffer.from(key));
+    const id = identity(key);
+    if (!this.pairs.has(id) && this.pairs.size >= 64) {
+      // Only reclaim disconnected local agents, oldest first. Never evict
+      // active links, manual reservations or keys waiting for their first dial.
+      const idle = this.idleLocal.values().next().value;
+      if (!idle) throw new Error(capacityError);
+      this.forgetLocal(idle);
+    }
+    this.pairs.set(id, Buffer.from(key));
     return key;
   }
 
-  // Reclaim abandoned local keys without expiring pre-authorized manual keys.
-  trackLocal(id: string): void {
-    if (!this.localPairing || !this.pairs.has(id)) return;
+  manualPairs(): { id: string; agent?: string }[] {
+    return [...this.pairs.keys()].filter(id => !this.automatic.has(id))
+      .map(id => ({ id: id.slice(0, 16), agent: this.peers.get(id)?.id }));
+  }
+
+  revoke(ref: string): boolean {
+    const matches = [...this.pairs.keys()].filter(id => id.slice(0, 16) === ref && !this.automatic.has(id));
+    if (matches.length !== 1) return false;
+    const id = matches[0];
+    this.pairs.delete(id);
+    this.resuming.delete(id);
+    const peer = this.peers.get(id);
+    this.peers.delete(id);
+    peer?.channel.destroy();
+    return true;
+  }
+
+  // Both the worker's first agent and join.sock get the same lifecycle.
+  issueAgentPair(): string {
+    const key = this.pair();
+    if (this.localPairing) this.trackLocal(identity(key));
+    return key;
+  }
+
+  private forgetLocal(id: string): void {
     clearTimeout(this.automatic.get(id));
-    this.automatic.set(id, setTimeout(() => {
-      this.pairs.delete(id);
-      this.automatic.delete(id);
-    }, 60_000).unref());
+    this.idleLocal.delete(id);
+    this.automatic.delete(id);
+    this.pairs.delete(id);
+  }
+
+  trackLocal(id: string, idle = false): void {
+    if (!this.localPairing || !this.pairs.has(id)) return;
+    if (idle) this.idleLocal.add(id);
+    clearTimeout(this.automatic.get(id));
+    this.automatic.set(id, setTimeout(() => this.forgetLocal(id), 60_000).unref());
   }
 
   restoreRoutes(routes: HubHandoff["routes"]): void {
@@ -375,7 +451,10 @@ export class HubServer {
         routes.push({ identity, id: peer.id, link: data.link });
       }
     }));
-    return { pairs: [...this.pairs.values()].map(key => key.toString()), routes, automatic: [...this.automatic.keys()] };
+    return {
+      pairs: [...this.pairs.values()].map(key => key.toString()), routes,
+      automatic: [...this.automatic.keys()], idleLocal: [...this.idleLocal],
+    };
   }
 
   private async listen(server: net.Server, address?: string, path = this.path): Promise<void> {
@@ -397,11 +476,29 @@ export class HubServer {
     });
   }
 
-  async start(): Promise<void> {
+  private async listenHttp(): Promise<void> {
+    for (const address of this.binds) {
+      const listener = http.createServer((req, res) => {
+        res.on("error", () => res.destroy());
+        if (!this.isRunning) return res.destroy();
+        this.serve(req, res).catch(() => fail(res, 502));
+      });
+      await this.listen(listener, address);
+    }
+  }
+
+  private pauseHttp(): void {
+    for (const listener of this.listeners.filter(s => s instanceof http.Server)) {
+      this.listeners.splice(this.listeners.indexOf(listener), 1);
+      listener.close();
+    }
+  }
+
+  async start(previous?: HubServer): Promise<void> {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    if (hubPresent(this.path)) throw new Error(`hub socket already exists: ${this.path} (check for a running hub)`);
+    if (hubPresent(this.path) && !previous) throw new Error(`hub socket already exists: ${this.path} (check for a running hub)`);
     const endpoint = joinPath(this.path);
-    if (this.localPairing && hubPresent(endpoint)) throw new Error(`local pairing socket already exists: ${endpoint}`);
+    if (this.localPairing && hubPresent(endpoint) && !previous?.localPairing) throw new Error(`local pairing socket already exists: ${endpoint}`);
     const ids = new WeakMap<tls.TLSSocket, string>();
     const local = tls.createServer({
       ...transport, handshakeTimeout: 5000,
@@ -411,7 +508,7 @@ export class HubServer {
         ids.set(socket, id);
         // Agent identities are hex digests. The management identities
         // require a separate PSK and are never accepted as agent links.
-        if (this.admin && (id === "admin:status" || id === "admin:pair" || id === "admin:stop" || id === "admin:restart")) {
+        if (this.admin && managementId.test(id)) {
           return Buffer.from(this.admin);
         }
         return this.pairs.get(id) ?? null;
@@ -438,9 +535,14 @@ export class HubServer {
           );
         } else if (id === "admin:stop") {
           socket.end(JSON.stringify({ stopped: true }), () => void this.stop());
+        } else if (id === "admin:pairs") {
+          socket.end(JSON.stringify({ pairs: this.manualPairs() }));
+        } else if (id.startsWith("admin:revoke:")) {
+          const ref = id.slice("admin:revoke:".length);
+          socket.end(JSON.stringify(this.revoke(ref) ? { revoked: ref } : { error: "unknown manual pairing ID" }));
         } else if (id === "admin:pair") {
           try { socket.end(JSON.stringify({ pair: this.pair() })); }
-          catch { socket.end(JSON.stringify({ error: "too many pairings; restart the hub" })); }
+          catch { socket.end(JSON.stringify({ error: capacityError })); }
         } else {
           socket.end(JSON.stringify({ urls: this.urls, agents: this.peers.size, key: this.key }));
         }
@@ -450,6 +552,7 @@ export class HubServer {
       if (this.automatic.has(id)) {
         clearTimeout(this.automatic.get(id));
         this.automatic.set(id, undefined);
+        this.idleLocal.delete(id);
       }
       // No DNS or dial: use only this established, authenticated connection.
       const channel = h2.connect("https://localhost", {
@@ -461,7 +564,7 @@ export class HubServer {
       channel.once("close", () => {
         if (this.peers.get(id) !== peer) return;
         this.peers.delete(id);
-        if (this.automatic.has(id)) this.trackLocal(id);
+        if (this.automatic.has(id)) this.trackLocal(id, true);
       });
       const route = this.resuming.get(id);
       if (route) {
@@ -473,22 +576,19 @@ export class HubServer {
         });
       }
     });
+    // A dedicated restart retains the old Unix links and active HTTP streams
+    // until all replacement TCP binds have succeeded.
+    const overlap = previous?.port === this.port;
+    if (overlap) previous.pauseHttp();
     try {
-      for (const address of this.binds) {
-        const listener = http.createServer((req, res) => {
-          res.on("error", () => res.destroy());
-          this.serve(req, res).catch(() => fail(res, 502));
-        });
-        await this.listen(listener, address);
-      }
+      await this.listenHttp();
+      await previous?.stop();
       if (this.localPairing) {
         const registration = net.createServer(socket => {
           if (!this.isRunning || this.restarting) return socket.destroy();
           socket.setTimeout(3000, () => socket.destroy());
           try {
-            const key = this.pair();
-            this.trackLocal(identity(key));
-            socket.end(key, () => socket.destroy());
+            socket.end(this.issueAgentPair(), () => socket.destroy());
           } catch { socket.destroy(); }
         });
         await this.listen(registration, undefined, endpoint);
@@ -499,6 +599,8 @@ export class HubServer {
       this.isRunning = true;
     } catch (err) {
       await this.stop();
+      if (previous && !previous.isRunning) await previous.start();
+      else if (previous && overlap) await previous.listenHttp();
       throw err;
     }
   }

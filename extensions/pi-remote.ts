@@ -6,8 +6,8 @@
  */
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { DEFAULT_PAIRING, HubLink, HubServer, hubPresent, localPair, resolveHubBind, resolveHubToken } from "./hub.ts";
-import { launchHub, manageHub } from "./background.ts";
+import { DEFAULT_PAIRING, HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, resolveHubBind, resolveHubToken, type HubAction } from "./hub.ts";
+import { launchHub, manageHub, ManagementAuthError } from "./background.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -194,14 +194,23 @@ export default function (pi: ExtensionAPI) {
 
   // Resolve before stopping anything. Only a genuinely absent hub may lead
   // to a new listener; a failed pairing must never enter the startup policy.
-  type Target = { mode: "standalone" } | { mode: "agent"; key: string; local?: boolean } | { mode: "hub"; options: HubOptions };
+  type Target = { mode: "standalone" } | { mode: "agent"; link: HubLink } | { mode: "hub"; options: HubOptions };
   async function target(ctx: ExtensionContext, path: string, forced?: Mode): Promise<Target | undefined> {
     if (forced === "standalone") return { mode: forced };
     let key = process.env.PI_REMOTE_HUB_PAIR;
     if (hubPresent(path)) {
       if (forced === "hub") throw new Error("hub socket already exists; use /web to pair");
-      if (key === undefined && (hubConfig().value.hub?.pairing ?? DEFAULT_PAIRING) === "local") {
-        return { mode: "agent", key: await localPair(path), local: true };
+      // Older and manual hubs don't advertise local pairing. With no policy
+      // configured, ask for a key there. Never fall back after a failed dial.
+      const pairing = key === undefined ? hubConfig().value.hub?.pairing : undefined;
+      if (key === undefined && (pairing === "local" || (pairing === undefined && offersLocalPairing(path)))) {
+        // A live local agent already owns a slot. Reuse it for /web restart
+        // rather than requesting a 65th key before closing the old link.
+        const current = server && !("dashboard" in server) ? server.hub : undefined;
+        if (current?.connected && current.path === path && current.canPairLocally) {
+          return { mode: "agent", link: HubLink.resume(current) };
+        }
+        return { mode: "agent", link: new HubLink(path, await localPair(path), globalConfigPath()) };
       }
       if (!key && ctx.hasUI) {
         try {
@@ -209,7 +218,7 @@ export default function (pi: ExtensionAPI) {
         } catch { /* no interactive UI */ }
       }
       if (!key) throw new Error("hub detected; pair in the terminal or use /web standalone");
-      return { mode: "agent", key };
+      return { mode: "agent", link: new HubLink(path, key) };
     }
     if (key !== undefined) throw new Error("hub socket missing for configured agent pairing");
     const file = hubConfig();
@@ -233,34 +242,49 @@ export default function (pi: ExtensionAPI) {
       if (forced || pi.getFlag("web") === true) throw new Error("run the hub in a dedicated pi instance without --web");
       const { bind, port, token, pairing } = hubSettings();
       const next = new HubServer(path, { bind, port, token, pairing }, pairs);
-      await server?.stop();
-      await next.start();
+      const previous = server?.isRunning && "dashboard" in server ? server : undefined;
+      await next.start(previous);
       server = next;
       return announce(ctx, next);
     }
 
     const selected = await target(ctx, path, forced);
     if (!selected) return note(ctx, "pi-remote: cancelled");
-    const local = selected.mode === "hub" ? selected.options.pairing === "local" : selected.mode === "agent" && selected.local;
-    const agent = (key: string) => new RemoteServer(bridge(ctx), {}, new HubLink(path, key, local ? globalConfigPath() : undefined));
-    let next: RemoteServer;
-    if (selected.mode === "hub") {
-      const launched = await launchHub(path, selected.options, pairs, agent);
-      admin = launched.admin;
-      next = launched.agent;
-    } else if (selected.mode === "agent") {
-      next = agent(selected.key);
-    } else {
-      const cfg = loadConfig(configPaths(ctx));
-      const flags = overrides();
-      next = new RemoteServer(bridge(ctx), {
-        port: flags.port ?? cfg.port,
-        bind: bind ?? flags.bind ?? cfg.bind,
-        token: cfg.token,
-      });
+    const previous = server?.isRunning && !("dashboard" in server) ? server : undefined;
+    let next: RemoteServer, paused = false;
+    try {
+      if (selected.mode === "hub") {
+        const config = selected.options.pairing === "local" ? globalConfigPath() : undefined;
+        paused = previous?.pauseForReplacement?.(selected.options.port ?? DEFAULT_PORT, false) ?? false;
+        const launched = await launchHub(path, selected.options, pairs,
+          key => new RemoteServer(bridge(ctx), {}, new HubLink(path, key, config)));
+        admin = launched.admin;
+        next = launched.agent;
+      } else if (selected.mode === "agent") {
+        // A pairing permits only one connection. Reuse a working identical
+        // link; validate any different pairing before retiring the old one.
+        if (previous?.hub?.connected && selected.link.matches(previous.hub)) return announce(ctx, previous);
+        next = new RemoteServer(bridge(ctx), {}, selected.link);
+        await next.start();
+      } else {
+        const cfg = loadConfig(configPaths(ctx));
+        const flags = overrides();
+        next = new RemoteServer(bridge(ctx), {
+          port: flags.port ?? cfg.port,
+          bind: bind ?? flags.bind ?? cfg.bind,
+          token: cfg.token,
+        });
+        paused = previous?.pauseForReplacement?.(next.info.port, true) ?? false;
+        await next.start();
+      }
+    } catch (err) {
+      if (paused && previous) {
+        try { await previous.restoreListeners(); }
+        catch { await previous.stop(); throw new Error("replacement failed and the original port could not be restored"); }
+      }
+      throw err;
     }
-    await server?.stop();
-    if (!next.isRunning) await next.start(); // Launch already verified the first link.
+    await previous?.stop();
     server = next;
     attach(bridge(ctx), next);
     if (selected.mode === "hub") {
@@ -269,21 +293,46 @@ export default function (pi: ExtensionAPI) {
     announce(ctx, next);
   }
 
-  async function hubCommand(ctx: ExtensionContext, action = "status"): Promise<void> {
-    if (action === "start") return start(ctx, "hub");
-    if (action !== "status" && action !== "pair" && action !== "stop" && action !== "restart") {
-      throw new Error("usage: /web hub [start|restart|status|pair|stop]");
+  const hubUsage = "usage: /web hub [start|restart|status|pair|pairs|revoke <id>|stop]";
+  const pairText = (key: string) => `Pairing ID ${pairId(key)}\nAgent pairing key (one agent only): ${key}`;
+  const listPairs = (pairs: ReturnType<HubServer["manualPairs"]>) => pairs.length
+    ? ["Manual pairing ID · dashboard agent", ...pairs.map(p => `${p.id} · ${p.agent ?? "offline"}`)].join("\n")
+    : "No manual pairings.";
+
+  async function hubCommand(ctx: ExtensionContext, action = "status", ref?: string): Promise<void> {
+    if (action === "revoke" ? !/^[a-f0-9]{16}$/.test(ref ?? "") : ref !== undefined) throw new Error(hubUsage);
+    if (server?.isRunning && "dashboard" in server) {
+      if (action === "pairs") return note(ctx, listPairs(server.manualPairs()));
+      if (action === "revoke") return note(ctx, server.revoke(ref!) ? `Revoked pairing ${ref}` : "Unknown manual pairing ID");
+      return note(ctx, "Dedicated hub: use /web status, /web pair or /web stop.");
     }
+    if (action === "start") return start(ctx, "hub");
+    if (action !== "status" && action !== "pair" && action !== "pairs" && action !== "revoke" && action !== "stop" && action !== "restart") throw new Error(hubUsage);
+    const operation: HubAction = action === "revoke" ? `revoke:${ref}` : action;
     if (!ctx.hasUI || ctx.mode === "rpc") throw new Error("manage the hub in a pi terminal");
     const path = hubPath();
     if (!hubPresent(path)) return note(ctx, "pi-remote: no hub running");
     let key = admin ?? process.env.PI_REMOTE_HUB_ADMIN;
-    if (!key) {
-      try { key = (await ctx.ui.input("Background hub management key (not the browser or pairing key)"))?.trim(); }
-      catch { /* cancelled */ }
+    let reply: Awaited<ReturnType<typeof manageHub>> | undefined;
+    if (key) {
+      try { reply = await manageHub(path, key, operation); }
+      catch (err) {
+        if (!(err instanceof ManagementAuthError)) throw err;
+        // Do not clear the old capability on a transient transport failure.
+        // Prompt once and replace it only after successful authentication.
+      }
     }
-    if (!key) return note(ctx, "pi-remote: cancelled");
-    const reply = await manageHub(path, key, action);
+    if (!reply) {
+      const retry = !!key;
+      key = undefined;
+      try { key = (await ctx.ui.input((retry ? "Stored key rejected. " : "") + "Background hub management key (not the browser or pairing key)"))?.trim(); }
+      catch { /* cancelled */ }
+      if (!key) return note(ctx, "pi-remote: cancelled");
+      reply = await manageHub(path, key, operation);
+      if (retry) admin = key;
+    }
+    if (reply.pairs) return note(ctx, listPairs(reply.pairs));
+    if (reply.revoked) return note(ctx, `Revoked pairing ${reply.revoked}`);
     if (reply.restarted) return note(ctx, "pi-remote: background hub restarted; agents will reconnect automatically");
     if (reply.stopped) {
       admin = undefined;
@@ -293,7 +342,7 @@ export default function (pi: ExtensionAPI) {
       }
       return note(ctx, "pi-remote: background hub stopped");
     }
-    if (reply.pair) return note(ctx, `Agent pairing key (one agent only): ${reply.pair}`);
+    if (reply.pair) return note(ctx, pairText(reply.pair));
     if (!reply.urls || !reply.key) throw new Error("invalid management response");
     note(ctx, `pi-remote background hub: ${reply.urls.join(" ")} (${reply.agents} connected)\nUsername: pi\nNetwork key: ${reply.key}\nManagement key (save privately): ${key}`);
   }
@@ -359,7 +408,7 @@ export default function (pi: ExtensionAPI) {
     note(ctx, lines.join("\n"));
   }
 
-  const usage = "/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|hub [start|restart|status|pair|stop]]";
+  const usage = "/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|hub [start|restart|status|pair|pairs|revoke <id>|stop]]";
   async function command(args: string, ctx: ExtensionContext): Promise<void> {
     const [cmd, ...rest] = args.trim().split(/\s+/);
     switch (cmd.toLowerCase()) {
@@ -370,14 +419,11 @@ export default function (pi: ExtensionAPI) {
       case "standalone":
         return start(ctx, "standalone");
       case "hub":
-        if (rest.length > 1) throw new Error("usage: /web hub [start|restart|status|pair|stop]");
-        if (server?.isRunning && "dashboard" in server) {
-          return note(ctx, "Dedicated hub: use /web status, /web pair or /web stop.");
-        }
-        return hubCommand(ctx, rest[0]);
+        if (rest.length > 2) throw new Error(hubUsage);
+        return hubCommand(ctx, rest[0], rest[1]);
       case "pair":
         if (!server?.isRunning || !("dashboard" in server)) return hubCommand(ctx, "pair");
-        return note(ctx, `Agent pairing key (one agent only): ${server.pair()}`);
+        return note(ctx, pairText(server.pair()));
       case "stop":
         if (!server?.isRunning) return note(ctx, "pi-remote: not running", "warning");
         await server.stop();
@@ -417,12 +463,19 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  pi.on("session_start", (event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     const handoff = takeHandoff(event.reason);
     server = handoff?.server?.isRunning ? handoff.server : undefined;
     admin = handoff?.admin;
     if (server) {
       if (!("dashboard" in server)) {
+        if (event.reason === "reload" && server.hub && server.hub.revision !== HubLink.revision) {
+          const next = new RemoteServer(bridge(ctx), {}, HubLink.resume(server.hub));
+          await server.stop();
+          await next.start();
+          server = next;
+          note(ctx, "pi-remote: upgraded agent link. Select the session again on the dashboard.");
+        }
         attach(bridge(ctx), server);
         server.refresh(event.reason);
       }
@@ -450,7 +503,7 @@ function attach(bridge: Bridge, server: RemoteServer): void {
   // snapshots, but forward just deltas so streaming stays linear on the wire.
   let inflight: unknown = null;
   const send = (event: Record<string, unknown>) => server.forward(event);
-  const usage = (ctx: ExtensionContext) => safe(() => ctx.getContextUsage()) ?? null;
+  const usage = (ctx: ExtensionContext) => server.refreshUsage ? server.refreshUsage(ctx) : safe(() => ctx.getContextUsage()) ?? null;
   // A listener handed across /reload may predate preview support until restarted.
   const unsubscribe = [
     pi.on("session_tree", () => {

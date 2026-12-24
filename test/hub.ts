@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HubLink, HubServer, hubBinds, hubPresent, localPair } from "../extensions/hub.ts";
+import { HubLink, HubServer, hubBinds, hubPresent, localPair, pairId } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
 import { hubNode, launchHub, manageHub } from "../extensions/background.ts";
 
@@ -77,6 +77,56 @@ async function until(check: () => Promise<boolean>, max = 1500) {
   }
 }
 
+// Exercise the real 64-slot boundary: 62 manual reservations, one issued
+// but unused local key, and one active agent. Only the last can be recycled.
+async function capacityAndReload() {
+  const keys = Array.from({ length: 62 }, () => randomBytes(32).toString("base64url"));
+  const admin = randomBytes(32).toString("base64url");
+  const hub = new HubServer(socket, { bind: "127.0.0.1", port }, keys, admin);
+  const current = agent("current"), next = agent("current"), replacement = agent("replacement");
+  const revision = HubLink.revision;
+  const count = async () => (await manageHub(socket, admin, "status")).agents;
+  const reload = async (from: typeof current, to: typeof current) => {
+    await from.events.get("session_shutdown")!({ reason: "reload" });
+    await to.events.get("session_start")!({ reason: "reload" }, to.ctx);
+  };
+  writeFileSync(settings, "{}");
+  await hub.start();
+  try {
+    const unused = await localPair(socket);
+    await current.start();
+    await until(async () => await count() === 1);
+    assert.throws(() => hub.pair(), /limit reached/);
+    await current.run("restart");
+    await until(async () => (await current.run("status")).includes(": connected to hub"), 4000);
+    const before = await hub.handoff();
+    assert.equal(before.pairs.length, 64);
+    const original = before.routes[0].id;
+    await reload(current, next);
+    assert.equal((await hub.handoff()).routes[0].id, original, "compatible reload keeps its route");
+    Object.defineProperty(HubLink, "revision", { value: revision + 1 });
+    await reload(next, current);
+    await until(async () => (await current.run("status")).includes(": connected to hub"), 4000);
+    const after = await hub.handoff();
+    assert.notEqual(after.routes[0].id, original, "incompatible reload upgrades the live link");
+    assert.deepEqual(after.pairs, before.pairs, "migration does not allocate a key");
+    await current.run("stop");
+    await until(async () => await count() === 0);
+    await replacement.start();
+    await until(async () => await count() === 1);
+    const recycled = await hub.handoff();
+    assert.equal(recycled.pairs.length, 64);
+    assert(keys.every(key => recycled.pairs.includes(key)) && recycled.pairs.includes(unused));
+    assert.equal(recycled.idleLocal.length, 0);
+    assert.throws(() => hub.pair(), /limit reached/);
+  } finally {
+    Object.defineProperty(HubLink, "revision", { value: revision });
+    await Promise.all([current.quit(), next.quit(), replacement.quit()]);
+    await hub.stop();
+  }
+  console.log("ok — full hub restart, versioned reload and selective pairing reclamation");
+}
+
 async function background() {
   delete process.env.PI_REMOTE_HUB_TOKEN;
   delete process.env.PI_REMOTE_HUB_PAIRS;
@@ -99,7 +149,16 @@ async function background() {
   try {
     const [hello] = await once(worker, "message", { signal: AbortSignal.timeout(5000) });
     assert.deepEqual(hello, { ready: true, handoff: true });
-  } finally { if (worker.connected) worker.disconnect(); }
+    // Legacy v0.6 handoffs carry routes but no pairing policy. A replacement
+    // must not expose a registration socket just because the default changed.
+    const ready = once(worker, "message", { signal: AbortSignal.timeout(5000) });
+    worker.send({ path: socket, options: { port, bind: "127.0.0.1" }, pairs: [], routes: [], admin: randomBytes(32).toString("base64url") });
+    assert.deepEqual((await ready)[0], { started: true });
+    assert(hubPresent(socket) && !existsSync(joinSocket));
+  } finally {
+    if (worker.connected) worker.disconnect();
+    await until(async () => !existsSync(socket));
+  }
   const owner = agent("owner"), other = agent("other");
   const admin = process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
   const configure = (autoStart?: unknown, hubPort = port, pairing?: unknown) => writeFileSync(settings, JSON.stringify({
@@ -129,6 +188,17 @@ async function background() {
     owner.choose(2);
     assert.match(await owner.run("restart"), /cancelled/);
     assert.equal((await get(local, standaloneToken)).status, 200, "cancel keeps a working listener");
+    assert.match(await owner.run("bind 192.0.2.123"), /EADDRNOTAVAIL/);
+    assert.equal((await get(local, standaloneToken)).status, 200, "failed rebind restores the listener");
+    configure("always", port + 2);
+    process.env.PI_REMOTE_HUB_TOKEN = admin;
+    assert.match(await owner.run("hub start"), /distinct/);
+    delete process.env.PI_REMOTE_HUB_TOKEN;
+    assert.equal((await get(local, standaloneToken)).status, 200, "failed bootstrap restores the listener");
+    assert.match(await owner.run("hub start"), /connected to background hub/);
+    assert.equal((await get(local, standaloneToken)).status, 401);
+    await owner.run("hub stop");
+    await until(async () => !existsSync(socket));
     await owner.run("stop");
     const prompts = owner.prompts.length;
     for (const invalid of [true, null, "", "auto"]) {
@@ -170,7 +240,9 @@ async function background() {
 
     configure("ask", port, "manual");
     owner.choose(0);
-    const started = await owner.run("start");
+    const originalPath = process.env.PATH;
+    process.env.PATH = bin;
+    const started = await owner.run("start").finally(() => { process.env.PATH = originalPath; });
     assert.match(started, /connected to background hub/);
     assert.equal(owner.prompts.length, prompts + 1);
     assert(hubPresent(socket));
@@ -199,11 +271,23 @@ async function background() {
     assert.match(other.notes.at(-1)!, /authentication failed/);
     assert(!other.events.has("input"));
     assert.equal((await list()).length, 1);
-    configure("never", port, "manual"); // Existing hub wins regardless of policy.
+    configure("never"); // Default clients still prompt on manual and legacy hubs.
     await other.start(pair);
     assert.equal(other.prompts.length, 0);
     await until(async () => (await list()).length === 2);
+    other.input(randomBytes(32).toString("base64url"));
+    assert.match(await other.run("restart"), /authentication failed/);
+    assert.equal((await list()).length, 2, "failed re-pair leaves the original link alive");
     const spare = (await owner.run("hub pair")).split(": ")[1];
+    const inventory = await owner.run("hub pairs");
+    assert(inventory.includes(pairId(spare)) && !inventory.includes(spare));
+    // Worker must re-resolve the launcher's original PATH after an upgrade.
+    unlinkSync(join(bin, "node"));
+    writeFileSync(join(bin, "node"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    assert.match(await owner.run("hub restart"), /previous worker retained/);
+    assert.equal((await list()).length, 2);
+    unlinkSync(join(bin, "node"));
+    symlinkSync(process.execPath, join(bin, "node"));
     const before = await list();
     const id = before[0].id;
     assert(!before.some((s: any) => "link" in s));
@@ -227,6 +311,15 @@ async function background() {
       await late.run("start"); // New link, same pairing: cannot take over the old tab.
       await until(async () => (await list()).some((s: any) => s.name === "late"));
       assert.equal((await get(`${base}/s/${oldId}/api/state`, browser)).status, 404);
+      const ref = pairId(spare);
+      await assert.rejects(manageHub(socket, pair, `revoke:${ref}`), /authentication failed/);
+      assert.match(await owner.run(`hub revoke ${ref}`), /Revoked/);
+      assert.match(await owner.run(`hub revoke ${ref}`), /unknown manual/);
+      assert(!(await owner.run("hub pairs")).includes(ref));
+      await until(async () => !(await list()).some((s: any) => s.name === "late"));
+      await late.run("stop");
+      await late.start(spare);
+      assert.match(late.notes.at(-1)!, /authentication failed/);
     } finally { await late.quit(); }
     await until(async () => (await list()).length === 2, 9000);
     const blocked = await fetch(`${base}/s/${id}/api/message`, {
@@ -239,7 +332,11 @@ async function background() {
     assert.match(await owner.run("hub status"), /1 connected/);
     await owner.quit();
     assert.equal((await list())[0].name, "other", "hub outlives the initiating session");
+    process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
     other.input(admin);
+    assert.match(await other.run("hub status"), /1 connected/);
+    other.input(""); // replacement is remembered in memory
+    delete process.env.PI_REMOTE_HUB_ADMIN;
     assert.match(await other.run("hub stop"), /background hub stopped/);
     await until(async () => !existsSync(socket));
     assert(!other.events.has("input"));
@@ -308,6 +405,8 @@ async function background() {
       // recovery now depends on a directory event, not the five-minute timer.
       await sleep(700);
       assert(!existsSync(socket) && !existsSync(joinSocket));
+      renameSync(join(agentDir, "remote"), join(agentDir, "old-remote"));
+      await sleep(700); // wake while directory is absent; watch fails, timed retry must recover
       assert.match(await replacement.run("hub start"), /connected to background hub/);
       const fresh = (await manageHub(socket, admin, "status")).key!;
       assert.notEqual(fresh, network);
@@ -375,6 +474,9 @@ async function run() {
     assert(config.includes(`hub.port: ${port}  [global]`));
     assert(!config.includes(key) && !config.includes(standaloneToken));
     // Invalid edits must not tear down a working hub during /web restart.
+    configure({ bind: "127.0.0.1", port: port + 1 });
+    assert.match(await hub.run("restart"), /EADDRINUSE/);
+    assert.equal((await fetch(base, { headers: { authorization: `Bearer ${key}` } })).status, 200);
     configure({ bind: "0.0.0.0" });
     assert.match(await hub.run("restart"), /hub bind must be loopback/);
     configure({ bind: false });
@@ -436,7 +538,7 @@ async function run() {
     await b.start(second);
     const sessions = await list();
     assert.deepEqual(sessions.map((s: any) => s.name).sort(), ["alpha", "beta"]);
-    assert.deepEqual(Object.keys(sessions[0]).sort(), ["activity", "branch", "busy", "cwd", "id", "name"]);
+    assert.deepEqual(Object.keys(sessions[0]).sort(), ["activity", "busy", "cwd", "id", "name"]);
     assert(sessions[0].activity > 0);
     a.events.get("message_end")!({ message: { role: "assistant", stopReason: "error", errorMessage: "private failure" } });
     const failed = (await list()).find((s: any) => s.name === "alpha");
@@ -509,7 +611,7 @@ async function run() {
       });
       const entry = (await list()).find((s: any) => s.name === "rogue");
       assert(entry && entry.id !== "chosen" && !("url" in entry));
-      assert.equal(entry.branch, "test branch");
+      assert(!("branch" in entry), "ignore obsolete branch metadata");
       assert.equal(entry.activity, 0);
       assert.equal(entry.outcome, undefined);
       assert.equal((await get(alpha + "/api/state")).status, 404);
@@ -571,6 +673,7 @@ async function run() {
     assert.equal((await get("/api/sessions", { authorization: `Bearer ${privateKey}` })).status, 200);
     await hub.quit();
     await background();
+    await capacityAndReload();
     writeFileSync(socket, "not a socket");
     await assert.rejects(new HubServer(socket, { bind: "127.0.0.1" }).start(), /private/);
     assert.equal(readFileSync(socket, "utf8"), "not a socket");

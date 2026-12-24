@@ -192,7 +192,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
     <div id="nav-title"><a href="/" id="nav-home" title="All sessions">pi-remote · Sessions</a><button id="nav-close" aria-label="Close sidebar" title="Close sidebar">×</button></div>
     <p id="hub-status" role="status">Checking for agents…</p>
     <div id="nav-controls">
-      <input type="search" id="nav-search" aria-label="Search sessions, folders and branches" placeholder="Search…" autocomplete="off">
+      <input type="search" id="nav-search" aria-label="Search sessions and folders" placeholder="Search…" autocomplete="off">
       <select id="nav-filter" aria-label="Filter sessions">
         <option value="all">All</option><option value="busy">Running</option><option value="idle">Idle</option>
         <option value="attention">Attention</option><option value="pinned">Pinned</option><option value="recent">Recent</option>
@@ -320,6 +320,14 @@ const btnRename = $("btn-rename"), btnNew = $("btn-new"), sessionDialog = $("ses
 const nameInput = $("session-name"), forkSelect = $("fork-select"), sessionConfirm = $("session-confirm");
 let sessionAction = null, sessionControls = false;
 let savedDrafts = new Map(); // Last unsent draft per session, only in this tab's memory.
+function saveDraft(sessionId) {
+  savedDrafts.delete(sessionId);
+  savedDrafts.set(sessionId, { text: inputEl.value, version: editVersion });
+  if (savedDrafts.size > 64) {
+    savedDrafts.delete(savedDrafts.keys().next().value);
+    toast("Draft limit reached. Only the last 64 sessions per agent are retained.", 8000);
+  }
+}
 let editVersion = 0;
 const INITIAL_RETRY_MS = 2000, MAX_RETRY_MS = 30000;
 let es = null, reconnectTimer = null, retryWindow = INITIAL_RETRY_MS;
@@ -1081,7 +1089,7 @@ function renderSnapshot(s, reason) {
     hideCmdList();
     if (!(sameSession && reason === "reload")) {
       if (metaState.sessionId && inputEl.value && !sessionAction?.slash) {
-        savedDrafts.set(metaState.sessionId, { text: inputEl.value, version: editVersion });
+        saveDraft(metaState.sessionId);
       }
       replaceInput("");
     }
@@ -1593,7 +1601,7 @@ function createSidebar() {
   // Store only opaque hub IDs and layout preference. No paths, names or drafts.
   try {
     compact = localStorage.getItem("pir-compact") === "1";
-    pins = new Set(JSON.parse(localStorage.getItem("pir-pins") || "[]"));
+    pins = new Set(JSON.parse(localStorage.getItem("pir-pins") || "[]").slice(-128));
   } catch { /* storage disabled */ }
   const active = () => prefix.slice(3);
   const project = s => s.cwd?.split("/").filter(Boolean).pop() || s.cwd || "No folder";
@@ -1637,8 +1645,8 @@ function createSidebar() {
     info.append(state);
     const minutes = Math.max(0, Math.floor((Date.now() - s.activity) / 60000));
     const age = minutes < 1 ? "now" : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
-    for (const part of [showProject && project(s), s.branch, s.activity && age]) if (part) info.append(" · " + part);
-    link.title = [title.textContent, s.cwd, s.branch, s.id.slice(0, 8)].filter(Boolean).join("\n");
+    for (const part of [showProject && project(s), s.activity && age]) if (part) info.append(" · " + part);
+    link.title = [title.textContent, s.cwd, s.id.slice(0, 8)].filter(Boolean).join("\n");
     link.append(title, info);
     const pin = document.createElement("button");
     const pinned = pins.has(s.id);
@@ -1649,7 +1657,8 @@ function createSidebar() {
     pin.setAttribute("aria-pressed", String(pinned));
     pin.onclick = () => {
       if (pinned) pins.delete(s.id); else pins.add(s.id);
-      try { localStorage.setItem("pir-pins", JSON.stringify([...pins].slice(-128))); } catch {}
+      if (pins.size > 128) pins.delete(pins.values().next().value);
+      try { localStorage.setItem("pir-pins", JSON.stringify([...pins])); } catch {}
       collapsed.delete(pinned ? s.cwd : null);
       render();
     };
@@ -1667,7 +1676,7 @@ function createSidebar() {
     const recent = mode === "recent";
     const visible = rows.filter(s => {
       if (mode === "busy" && !s.busy || mode === "idle" && s.busy || mode === "attention" && !needsAttention(s) || mode === "pinned" && !pins.has(s.id)) return false;
-      return !q || [s.name, s.cwd, s.branch, s.id].some(part => part?.toLowerCase().includes(q));
+      return !q || [s.name, s.cwd, s.id].some(part => part?.toLowerCase().includes(q));
     });
     visible.sort((a, b) => (recent ? b.activity - a.activity : a.cwd.localeCompare(b.cwd)) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const groups = new Map();
@@ -1713,6 +1722,13 @@ function createSidebar() {
       const reply = await fetch("/api/sessions", { signal: AbortSignal.timeout?.(5000) });
       if (!reply.ok) throw new Error();
       rows = (await reply.json()).sessions;
+      const live = new Set(rows.map(s => s.id));
+      const folders = new Set([null, "recent", ...rows.map(s => s.cwd)]);
+      for (const id of activity.keys()) if (!live.has(id)) {
+        activity.delete(id);
+        attention.delete(id);
+      }
+      for (const folder of collapsed) if (!folders.has(folder)) collapsed.delete(folder);
       for (const s of rows) {
         if (s.busy || s.id === active()) attention.delete(s.id);
         else if (s.outcome === "done" && activity.has(s.id) && activity.get(s.id) !== s.activity) attention.add(s.id);
@@ -1729,13 +1745,22 @@ function createSidebar() {
   // Keep drafts and reading positions in this tab, scoped to the hub route
   // as well as pi's session/view. No background transcripts or extra streams.
   function remember() {
-    if (!prefix || !metaState.viewId) return;
+    if (!prefix || !metaState.viewId) return true;
+    // Allow a full dashboard plus one generation of disconnected routes.
+    // Prefer evicting scroll-only entries. Never silently discard a draft
+    // just because an agent vanished during a hub restart.
+    if (views.size >= 128) {
+      const disposable = [...views].find(([, view]) => !view.drafts.size);
+      if (!disposable && !confirm("128 agents have saved drafts in this tab. Discard the oldest agent's drafts to continue?")) return false;
+      views.delete(disposable?.[0] ?? views.keys().next().value);
+    }
     const { sessionId, viewId } = metaState;
-    if (inputEl.value) savedDrafts.set(sessionId, { text: inputEl.value, version: editVersion });
+    if (inputEl.value) saveDraft(sessionId);
     const top = transcript.getBoundingClientRect().top;
     const anchor = !atBottom() && Array.from(transcript.querySelectorAll("[data-entry]")).find(el => el.getBoundingClientRect().bottom > top);
     views.set(prefix, { drafts: savedDrafts, sessionId, viewId, draft: !!inputEl.value, scroll: atBottom() ? null : transcript.scrollTop,
       entry: anchor?.dataset?.entry, offset: anchor ? anchor.getBoundingClientRect().top - top : 0 });
+    return true;
   }
   async function restore() {
     const saved = views.get(prefix);
@@ -1764,7 +1789,10 @@ function createSidebar() {
   }
   function select(path) {
     if (path !== prefix) {
-      remember();
+      if (!remember()) {
+        history.replaceState(null, "", prefix + "/" + location.search);
+        return;
+      }
       disconnect();
       navigation++;
       prefix = path;

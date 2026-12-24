@@ -196,6 +196,8 @@ async function checkHistoryAndPreviews() {
   const server = new RemoteServer(bridge, { port: BASE_PORT + 600, bind: "127.0.0.1" });
   const { port, token } = await server.start();
   const base = `http://127.0.0.1:${port}`;
+  assert.equal(server.refreshUsage(bridge.ctx), null);
+  assert.equal(projections, 0, "no context projection while unwatched");
   let inspected = false;
   server.preview("idle", { get content() { inspected = true; return []; } });
   assert.equal(inspected, false, "no partial processing when no clients are connected");
@@ -222,7 +224,10 @@ async function checkHistoryAndPreviews() {
     assert.ok(previous.body.entries.at(-1).content[0].placeholder);
     assert.ok(!JSON.stringify(previous.body).includes("secret"));
     assert.ok(reads <= 205 && !projections, "paging doesn't revisit the live tail");
+    assert.deepEqual(server.refreshUsage(bridge.ctx), { tokens: 1 });
+    assert.deepEqual(server.snapshot(100).usage, { tokens: 1 }, "paged reconnect reuses settled usage");
     const full = (await req(base, "/api/state", { token })).body;
+    assert.equal(projections, 1, "snapshots share one context projection");
     assert.equal(full.entries.length, 10000, "direct API retains the full filtered branch");
     assert.equal(full.older, null);
 

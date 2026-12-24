@@ -57,17 +57,17 @@ Set `"hub": { "pairing": "manual" }` in `~/.pi/agent/extensions/pi-remote.json` 
 | Second pi terminal | Run `/web` and paste the pairing key into the prompt. |
 | Browser | Select the new session on the dashboard. Use the sidebar or **☰** to switch agents. |
 
-Repeat with a fresh pairing key for each additional agent. If the second terminal asks for a **management key**, you ran a hub management command. Cancel it and run just `/web` to join.
+Repeat with a fresh pairing key for each additional agent. Use `/web hub pairs` to list manual pairing IDs and connected dashboard IDs, then `/web hub revoke <id>` with the 16-character **pairing ID** to disconnect that agent and invalidate its key. This also works in a dedicated hub terminal. Remove revoked keys from `PI_REMOTE_HUB_PAIRS` before a cold start. Revocation cannot prevent a trusted local process from registering again through `join.sock`. If the second terminal asks for a **management key**, you ran a hub management command. Cancel it and run just `/web` to join.
 
 ### Find and switch sessions
 
-The dashboard groups agents by working directory. Expand a project, search by session name, folder or Git branch, or select **Recent** to sort by last activity. Click **☆** to pin an agent at the top in this browser.
+The dashboard groups agents by working directory. Expand a project, search by session name, folder or agent ID, or select **Recent** to sort by last activity. Click **☆** to pin an agent at the top in this browser.
 
 - **Desktop:** Use **☰** to collapse or reopen the sidebar. Select **pi-remote · Sessions** to return to the full dashboard.
 - **Mobile:** Tap **☰** to open the session drawer. Tap a session to switch or tap outside to dismiss it.
 - **Attention** shows failed runs and runs that finished in another session while this tab was open. Selecting a finished session clears its notification. The list refreshes every five seconds.
 
-Switching within a tab keeps unsent drafts and reading positions in memory. Reloading the page clears them. Only the selected session streams its transcript. The sidebar shows Git branches when Git is available in a trusted project; branch changes can take a few minutes to appear.
+Switching within a tab keeps drafts and reading positions in memory for up to 128 other agents, preferring to discard scroll positions before drafts. Each agent retains drafts for the last 64 sessions. Reloading the page clears them. Only the selected session streams its transcript.
 
 ### Restart after updating
 
@@ -78,7 +78,11 @@ After `pi update git:github.com/georgiou/pi-remote`, run these commands in the l
 /web hub restart
 ```
 
-The background hub reloads its code, keeping the same addresses, browser login, management key and agent pairings **in memory only**. Disconnected agents watch for the hub socket to return and reconnect with a short randomized delay. If the socket is missing, they also check every five minutes. If watching is unavailable, retries back off to at most one minute. Leave browser tabs open; if an agent was unavailable during the restart, select it again on the dashboard. Refresh the page for updated browser code. Running agents need their own `/reload` only to pick up agent-side code changes.
+The worker checks the original launcher's `PATH` for Node again on restart, so a Homebrew upgrade can replace the executable. An explicit `PI_REMOTE_NODE` still takes priority. If a different hub has replaced yours, a rejected stored management key triggers a prompt for the new one.
+
+The background hub reloads its code, keeping the same addresses, browser login, management key and agent pairings **in memory only**. Disconnected agents watch for the hub socket to return and reconnect with a short randomized delay. If the socket is missing, they also check every five minutes. If watching is unavailable, retries back off to at most one minute. Leave browser tabs open; if an agent was unavailable during the restart, select it again on the dashboard. Refresh the page for updated browser code. Run `/reload` in each agent to pick up agent-side changes. If the link needs upgrading, it reconnects with the existing key; select it again on the dashboard. Compatible reloads keep the same URL.
+
+**Upgrading from v0.6.0:** `/web hub restart` keeps the hub in manual mode. New agents will still ask for a key. To switch to local pairing, run `/web hub stop` then `/web hub start` and use `/web restart` in the other agents.
 
 **First upgrade from a version without `hub restart`:** the old worker can't hand off its keys. Stop and start it once and pair the agents again. After that, use `/web hub restart` instead of stop/start. A crash, reboot or explicit stop still loses interactive pairings.
 
@@ -184,6 +188,7 @@ Use the generator above for each management and pairing key. Never share the man
 
 - **Background hub won't start:** Check `node -v`. The launcher checks `PI_REMOTE_NODE`, then looks for `node` on pi's `PATH`, then tries pi's own executable. To select a specific Node installation, run `PI_REMOTE_NODE="$(command -v node)" pi`. Use the Git install above rather than a package under `node_modules`.
 - **Port already in use:** Stop the other listener or launch with `pi --web --web-port 4174`.
+- **Pairing limit:** A hub holds 64 keys. At capacity it reuses slots from disconnected local agents first. Active, newly issued and manual keys are protected. Use `/web hub pairs` and `/web hub revoke <id>` to free unused manual slots.
 - **Pairing fails:** Check that both sessions use the same pairing policy and socket directory. Local mode needs `join.sock` as well as `hub.sock`. If the hub predates local pairing, update it and run `/web hub stop` then `/web hub start`. In manual mode, use a fresh agent key. Never remove either socket unless you've verified that no hub is running. Unsafe permissions or failed authentication stop startup rather than opening another listener.
 - **Lost the management key:** If the original pi process is still running, use `/web hub status` there. Otherwise, identify and verify the correct `extensions/hub-worker.ts` process before sending it `SIGTERM`. Start a new hub and pair the agents again.
 

@@ -26,7 +26,6 @@ import { createServer, type IncomingMessage as HttpRequest, type Server } from "
 import type { Http2ServerRequest } from "node:http2";
 import type { HubLink } from "./hub.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { execFile } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
@@ -343,20 +342,18 @@ export class RemoteServer {
   private running = false;
   private activity = Date.now();
   private outcome?: "done" | "error";
-  private branch?: string;
-  private branchCheck = 0;
+  private usageCache?: ReturnType<ExtensionContext["getContextUsage"]> | null;
 
-  // Optional, asynchronous metadata. Never hold up a summary or the terminal.
-  private refreshBranch(ctx: ExtensionContext): void {
-    const age = Date.now() - this.branchCheck;
-    // Avoid a wave of subprocesses on every dashboard poll. Idle agents
-    // only recheck occasionally for branch switches made outside pi.
-    if (age < (this.activity > this.branchCheck ? 30_000 : 300_000) || !safe(() => ctx.isProjectTrusted())) return;
-    this.branchCheck = Date.now();
-    execFile("git", ["symbolic-ref", "--quiet", "--short", "HEAD"],
-      { cwd: ctx.cwd, timeout: 1500, maxBuffer: 4096, windowsHide: true }, (err, stdout) => {
-        if (this.bridge?.ctx === ctx) this.branch = err ? undefined : stdout.trim().slice(0, 160);
-      });
+  private contextUsage(ctx: ExtensionContext) {
+    if (this.usageCache === undefined) this.usageCache = safe(() => ctx.getContextUsage()) ?? null;
+    return this.usageCache;
+  }
+
+  // Invalidate even with no viewers, but avoid pi's full session projection
+  // until a browser actually needs it. All subscribers share one result.
+  refreshUsage(ctx: ExtensionContext) {
+    this.usageCache = undefined;
+    return this.clients.size ? this.contextUsage(ctx) : null;
   }
   private pingTimer?: ReturnType<typeof setInterval>;
 
@@ -399,6 +396,7 @@ export class RemoteServer {
   detach(): void {
     this.bridge?.dispose?.();
     this.bridge = undefined;
+    this.usageCache = undefined;
     this.changingModel = false;
     this.liveUsers = new WeakMap();
     this.historyCursors.clear();
@@ -409,9 +407,7 @@ export class RemoteServer {
   rebind(bridge: Bridge): void {
     this.detach();
     this.bridge = bridge;
-    this.branch = undefined;
     this.outcome = undefined;
-    this.branchCheck = 0;
     this.viewId = randomUUID();
     // Only the first replacement can receive a pending fork's draft. A
     // subsequent switch or /tree before the HTTP reply invalidates it.
@@ -419,6 +415,7 @@ export class RemoteServer {
   }
 
   refresh(reason: string): void {
+    this.usageCache = undefined;
     if (reason === "tree") {
       this.outcome = undefined;
       this.viewId = randomUUID();
@@ -483,10 +480,22 @@ export class RemoteServer {
     return this.info;
   }
 
-  private async listen(servers: Server[]): Promise<void> {
+  // Release only the listening sockets for a conflicting replacement. Keep
+  // the bridge, token, view and open SSE responses until it commits.
+  pauseForReplacement(port: number, standalone: boolean): boolean {
+    if (!this.running || this.hub || this.info.port < port || this.info.port > port + (standalone ? PORT_FALLBACK : 0)) return false;
+    for (const listener of this.httpServers.splice(0)) listener.close();
+    return true;
+  }
+
+  async restoreListeners(): Promise<void> {
+    if (this.running && !this.hub && !this.httpServers.length) await this.listen(this.httpServers, 0);
+  }
+
+  private async listen(servers: Server[], fallback = PORT_FALLBACK): Promise<void> {
     // All addresses must bind the same port. Roll back the whole set on fallback.
     let bound: number | undefined;
-    outer: for (let offset = 0; offset <= PORT_FALLBACK; offset++) {
+    outer: for (let offset = 0; offset <= fallback; offset++) {
       const port = this.info.port + offset;
       if (port > 65535) break;
       try {
@@ -509,7 +518,7 @@ export class RemoteServer {
     }
     if (bound === undefined) {
       throw new Error(
-        `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${Math.min(65535, this.info.port + PORT_FALLBACK)}`,
+        `no free port for [${this.info.binds.join(", ")}] in ${this.info.port}..${Math.min(65535, this.info.port + fallback)}`,
       );
     }
     this.info.port = bound;
@@ -551,6 +560,7 @@ export class RemoteServer {
 
   /** Broadcast a wire event to all connected clients. No-op when none are connected. */
   forward(event: Record<string, unknown>, except?: ServerResponse): void {
+    if (event.type === "message_end" || event.type === "agent" && event.phase === "start") this.usageCache = undefined;
     // The hub only polls summaries for background agents (no SSE subscribers).
     if (this.hub && this.running) {
       if (event.type === "agent" || event.type === "tool_start") this.activity = Date.now();
@@ -709,7 +719,7 @@ export class RemoteServer {
       thinkingLevel: ctx.thinkingLevel ?? null,
       busy: safe(() => !ctx.isIdle()) ?? false,
       // Pi's context estimator itself walks and projects the full branch.
-      usage: older ? null : safe(() => ctx.getContextUsage()) ?? null,
+      usage: older ? this.usageCache ?? null : this.contextUsage(ctx),
       older,
       toolPreviews: Array.from(this.previews, ([toolCallId, slot]) => ({ toolCallId, text: slot.sent })).filter((p) => p.text),
       // Dispatchable slash commands for the web composer's dropdown.
@@ -760,9 +770,8 @@ export class RemoteServer {
 
     if (this.hub && url.pathname === "/api/summary" && req.method === "GET") {
       // Listing agents must not serialize history, previews or credentials.
-      this.refreshBranch(bridge.ctx);
       return this.json(res, 200, {
-        link: this.hub.linkId, branch: this.branch, activity: this.activity, outcome: this.outcome,
+        link: this.hub.linkId, activity: this.activity, outcome: this.outcome,
         name: safe(() => bridge.pi.getSessionName()?.slice(0, 200)),
         cwd: bridge.ctx.cwd.slice(-512),
         busy: !bridge.ctx.isIdle(),

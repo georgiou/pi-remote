@@ -29,6 +29,9 @@ export interface Launch {
   options: HubOptions;
   pairs: string[];
   admin: string;
+  // Original trusted launcher lookup only. Never accept runtime paths from
+  // a management request, or expose them in the worker environment.
+  runtime?: { PATH?: string; PI_REMOTE_NODE?: string };
 }
 
 /** Keep IPC until the initiating agent has actually joined. If the parent
@@ -57,7 +60,8 @@ export async function launchHub(
       // Wait for the Node worker before passing credentials over IPC.
       child.once("message", (hello: { ready?: boolean }) => {
         if (hello?.ready !== true) return failed("unexpected worker response");
-        child.send({ path, options, pairs, admin } satisfies Launch);
+        const runtime = { PATH: process.env.PATH, PI_REMOTE_NODE: process.env.PI_REMOTE_NODE };
+        child.send({ path, options, pairs, admin, runtime } satisfies Launch);
         child.once("message", (reply: { pair?: string; error?: string }) => {
           clearTimeout(timeout);
           if (reply.pair) resolve(reply.pair);
@@ -80,11 +84,15 @@ export async function launchHub(
   }
 }
 
+export class ManagementAuthError extends Error {}
+
 interface ControlReply {
   urls?: string[];
   agents?: number;
   key?: string;
   pair?: string;
+  pairs?: { id: string; agent?: string }[];
+  revoked?: string;
   stopped?: boolean;
   restarted?: boolean;
   error?: string;
@@ -101,13 +109,14 @@ export function manageHub(path: string, admin: string, action: HubAction): Promi
       pskCallback: () => ({ identity: `admin:${action}`, psk: Buffer.from(admin) }),
     });
     const timer = setTimeout(() => socket.destroy(), action === "restart" ? 20_000 : 5000);
-    let text = "";
+    let text = "", authenticated = false;
     socket.on("error", () => socket.destroy());
     socket.once("secureConnect", () => {
-      if (socket.alpnProtocol !== CONTROL_PROTOCOL || socket.getCipher().name !== transport.ciphers) socket.destroy();
+      if (socket.alpnProtocol !== CONTROL_PROTOCOL || socket.getCipher().name !== transport.ciphers) return socket.destroy();
+      authenticated = true;
     });
     socket.on("data", chunk => {
-      if (text.length + chunk.length > 4096) socket.destroy();
+      if (text.length + chunk.length > 8192) socket.destroy();
       else text += chunk.toString("utf8");
     });
     socket.once("end", () => {
@@ -119,7 +128,9 @@ export function manageHub(path: string, admin: string, action: HubAction): Promi
     });
     socket.once("close", () => {
       clearTimeout(timer);
-      reject(new Error("background hub authentication failed; check the management key or use the dedicated hub terminal"));
+      // Never replay a command after authentication: it may already have run.
+      reject(authenticated ? new Error("hub response lost; check /web hub status before retrying")
+        : new ManagementAuthError("background hub authentication failed; check the management key or use the dedicated hub terminal"));
     });
   });
 }
