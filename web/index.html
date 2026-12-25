@@ -42,6 +42,7 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 .agent strong, .agent small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent strong { font-weight: 500; }
 .agent small { color: #97a5b6; margin-top: 2px; }
+.agent .draft { float: right; margin: 6px 3px 0 5px; font-size: 17px; color: var(--accent); }
 .agent .running { color: var(--tool); }
 .agent .done { color: var(--ok); }
 .agent .error { color: var(--err); }
@@ -89,6 +90,15 @@ dialog label { display: block; margin: 16px 0 5px; font-weight: 600; }
 dialog select, dialog input { width: 100%; background: var(--bg); color: var(--text); padding: 9px; border: 1px solid var(--border); border-radius: 7px; font: inherit; }
 dialog select:disabled { color: var(--dim); }
 #model-search { margin-bottom: 6px; }
+#copy-text { width: 100%; resize: vertical; padding: 8px; font: 13px var(--mono); }
+#switcher { padding: 10px; margin: min(15dvh, 130px) auto auto; }
+#switch-options { max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; margin-top: 6px; }
+#switch-options button { display: block; width: 100%; text-align: left; background: transparent; border-color: transparent; }
+#switch-options button:hover { background: var(--bg); }
+#switch-options button[aria-selected=true] { background: #18283f; border-color: var(--accent); }
+#switch-options strong, #switch-options small { display: block; overflow: hidden; text-overflow: ellipsis; }
+#switch-options small { margin-top: 2px; color: #97a5b6; font-size: 12px; }
+#switcher .hint { margin: 8px 4px 0; }
 #model-id { overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
 dialog .hint:not(:empty) { margin-top: 6px; }
 dialog .error { color: var(--err); }
@@ -102,7 +112,8 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 #transcript.locked .fork { visibility: hidden; }
 #status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
 #status-dot.busy { background: var(--ok); animation: pulse 1.2s infinite; }
-#connection, #clients { color: var(--dim); font-size: 12px; white-space: nowrap; }
+#connection, #clients, #working { color: var(--dim); font-size: 12px; white-space: nowrap; }
+#working { color: var(--ok); }
 #clients { position: relative; }
 #clients summary { cursor: pointer; padding: 8px 2px; }
 #clients.full summary { color: var(--err); }
@@ -111,6 +122,8 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 @keyframes pulse { 50% { opacity: .35; } }
 #transcript { flex: 1 1 auto; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 4px; }
 #btn-older { align-self: center; flex: none; color: var(--accent); }
+#btn-latest { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 4; border-radius: 20px; min-width: 40px; height: 40px; font-size: 18px; background: var(--panel); box-shadow: 0 2px 12px #0008; }
+#btn-latest.unread { background: var(--accent); color: var(--bg); font-size: 14px; }
 .msg, details.tool { max-width: 900px; width: 100%; margin: 0 auto; }
 .msg.user { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-block: 14px 8px; }
 .msg.user .body { max-width: 85%; background: var(--panel); border: 1px solid var(--border); border-radius: 18px 18px 4px 18px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -124,7 +137,7 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 .msg .body ul { margin: 4px 0; padding-left: 20px; }
 /* The transcript gap already separates rows. Only add paragraph spacing inside a message. */
 .msg.assistant .text > p:first-child { margin-top: 0; }
-.msg.assistant .text > p:last-child { margin-bottom: 0; }
+.msg.assistant .text > p:last-child, .msg.assistant .text > p:has(+ .copy) { margin-bottom: 0; }
 #transcript:not(.hide-thinking) details.thinking:not([hidden]) + .text:not(:empty) { margin-top: 4px; }
 /* Keep disclosures mounted so changing views never loses open rows or live updates. */
 #transcript.hide-tools details.tool, #transcript.hide-thinking details.thinking,
@@ -157,7 +170,17 @@ details.tool .result .head { color: var(--text); }
 #cmd-list .item .nm { font-family: var(--mono); font-size: 13px; color: var(--accent); white-space: nowrap; }
 #cmd-list .item .ds { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cmd-list .item.sel { background: var(--bg); }
-pre.code { background: #0a0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; }
+.assistant .text { position: relative; padding-right: 29px; }
+pre.code { position: relative; background: #0a0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px 34px 8px 10px; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; }
+pre.code > code { display: block; overflow-x: auto; }
+button.copy { position: absolute; top: -2px; right: 0; width: 26px; height: 25px; padding: 0; color: #97a5b6; background: transparent; border: none; }
+pre.code > .copy { top: 4px; right: 3px; }
+.copy::before, .copy::after { content: ""; position: absolute; left: 6px; top: 5px; width: 9px; height: 10px; border: 1.5px solid; border-radius: 2px; }
+.copy::after { left: 10px; top: 9px; background: var(--bg); }
+.copy:hover, .copy:focus-visible { color: var(--accent); }
+@media (hover: hover) and (pointer: fine) {
+  :is(.text, pre.code):not(:hover):not(:focus-within) > .copy { opacity: 0; }
+}
 code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-family: var(--mono); font-size: .92em; }
 .streaming-cursor::after { content: "▍"; animation: pulse 1s infinite; color: var(--accent); }
 #composer { position: relative; flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
@@ -211,7 +234,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
     <div id="nav-title"><a href="/" id="nav-home" title="All sessions">pi-remote · Sessions</a><button id="nav-close" aria-label="Close sidebar" title="Close sidebar">×</button></div>
     <p id="hub-status" role="status">Checking for agents…</p>
     <div id="nav-controls">
-      <input type="search" id="nav-search" aria-label="Search sessions and folders" placeholder="Search…" autocomplete="off">
+      <input type="search" id="nav-search" aria-label="Search sessions and folders" placeholder="Search…" title="Switch sessions with Ctrl/⌘+K" autocomplete="off">
       <select id="nav-filter" aria-label="Filter sessions">
         <option value="all">All</option><option value="busy">Running</option><option value="idle">Idle</option>
         <option value="attention">Attention</option><option value="pinned">Pinned</option><option value="recent">Recent</option>
@@ -227,6 +250,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   <div id="status-dot" title="agent status"></div>
   <span class="title">pi-remote</span>
   <span id="connection" role="status">connecting…</span>
+  <span id="working" role="status" hidden>Working…</span>
   <div id="context">
     <button id="btn-model" aria-haspopup="dialog" aria-label="Change model and thinking level" aria-describedby="model-name thinking-level" disabled>
       <span id="model-name">Model</span><span id="thinking-level"></span>
@@ -257,6 +281,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
 <div id="transcript"><button id="btn-older" hidden>Load older messages</button></div>
 <div id="composer">
   <div id="toast" role="status"></div>
+  <button id="btn-latest" title="Jump to latest" aria-label="Jump to latest" hidden>↓</button>
   <div id="cmd-list" hidden></div>
   <details id="fleet" hidden>
     <summary id="fleet-toggle"><span id="fleet-count" aria-live="polite"></span><span id="fleet-names"></span></summary>
@@ -272,6 +297,16 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
   <div id="context-usage" hidden></div>
 </div>
 </main>
+<dialog id="switcher" aria-label="Switch session" aria-keyshortcuts="Control+k Meta+k" closedby="any">
+  <input id="switch-search" role="combobox" aria-label="Switch session" aria-controls="switch-options" aria-expanded="true" aria-autocomplete="list" placeholder="Switch session by name, folder or ID…" autocomplete="off" autofocus>
+  <div id="switch-options" role="listbox" aria-label="Sessions"></div>
+  <div id="switch-hint" class="hint" role="status"></div>
+</dialog>
+<dialog id="copy-dialog" aria-labelledby="copy-title">
+  <h2 id="copy-title">Select and copy manually</h2>
+  <textarea id="copy-text" aria-label="Text to copy" rows="8" readonly></textarea>
+  <form method="dialog" class="actions"><button>Close</button></form>
+</dialog>
 <dialog id="session-dialog" aria-labelledby="session-title" aria-describedby="session-hint">
   <h2 id="session-title"></h2>
   <div class="hint" id="session-hint"></div>
@@ -358,7 +393,8 @@ const INITIAL_RETRY_MS = 2000, MAX_RETRY_MS = 30000;
 let es = null, reconnectTimer = null, retryWindow = INITIAL_RETRY_MS;
 let streamEl = null, streamThinkEl = null, streamThinkBox = null, streamTextBuf = "", streamThinkBuf = "", streamDirty = false;
 const livePage = { root: transcript, tools: new Map() }; // pending tools by call ID
-const btnOlder = $("btn-older");
+const btnOlder = $("btn-older"), btnLatest = $("btn-latest");
+const copyDialog = $("copy-dialog"), switcher = $("switcher");
 let olderCursor = null, historyRequest = null;
 
 // ------------------------------------------------------------------ helpers
@@ -386,6 +422,8 @@ let aborting = false;
 function updateControls() {
   const ready = connected && !stopped && !stopping;
   $("status-dot").classList.toggle("busy", ready && busy);
+  $("working").hidden = !(ready && busy && $("hide-thinking").checked && $("hide-tools").checked);
+  sidebar?.updateDraft();
   inputEl.disabled = !ready;
   const draft = !!inputEl.value.trim();
   const stop = busy && !draft;
@@ -421,6 +459,7 @@ function setBusy(b) {
 function setConnection(status) {
   connected = status === "connected";
   if (!connected) {
+    if (copyDialog.open) copyDialog.close();
     closeSessionDialog();
     closePicker();
     cancelHistory();
@@ -519,9 +558,24 @@ function updateMeta(s) {
 function atBottom() {
   return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
 }
+function updateLatest() {
+  const hidden = atBottom();
+  if (btnLatest.hidden === hidden) return;
+  btnLatest.hidden = hidden;
+  if (hidden && btnLatest.classList.contains("unread")) {
+    btnLatest.classList.remove("unread");
+    btnLatest.textContent = "↓";
+    btnLatest.ariaLabel = "Jump to latest";
+  }
+}
 function pinBottom() {
   transcript.scrollTop = transcript.scrollHeight;
+  if (!btnLatest.hidden) updateLatest();
 }
+btnLatest.addEventListener("click", pinBottom);
+transcript.addEventListener("scroll", updateLatest, { passive: true });
+transcript.addEventListener("toggle", updateLatest, true);
+if (typeof ResizeObserver !== "undefined") new ResizeObserver(updateLatest).observe(transcript);
 
 for (const id of ["hide-thinking", "hide-tools"]) {
   const checkbox = $(id), key = "pir-" + id;
@@ -540,8 +594,10 @@ for (const id of ["hide-thinking", "hide-tools"]) {
     )).find(el => el.getBoundingClientRect().bottom > top);
     const y = anchor && anchor.getBoundingClientRect().top;
     transcript.classList.toggle(id, checkbox.checked);
+    updateControls();
     if (follow) pinBottom();
     else if (anchor) transcript.scrollTop += anchor.getBoundingClientRect().top - (y < bottom ? y : top);
+    updateLatest();
     try { localStorage.setItem(key, checkbox.checked ? "1" : "0"); } catch { /* storage disabled */ }
   });
 }
@@ -650,7 +706,7 @@ $("btn-fork").addEventListener("click", () => openSessionDialog("fork"));
 $("more-actions").addEventListener("click", e => { if (e.target.closest("button")) more.open = false; });
 document.addEventListener("click", e => { if (!more.contains(e.target)) more.open = false; });
 document.addEventListener("keydown", e => {
-  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open) return;
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open || copyDialog.open || switcher.open) return;
   if (sidebar?.dismiss()) return;
   if (more.open) {
     more.open = false;
@@ -835,6 +891,31 @@ function inline(el, text) {
   if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
 }
 
+copyDialog.addEventListener("close", () => { $("copy-text").value = ""; });
+function copyButton(label, text) {
+  const button = document.createElement("button");
+  button.className = "copy";
+  button.ariaLabel = button.title = label;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Plain HTTP may lack the Clipboard API. Leave the exact multiline text
+      // selected for manual copying if the browser also refuses legacy copy.
+      if (!button.isConnected || !connected || switcher.open || sessionDialog.open || modelDialog.open) return;
+      const field = $("copy-text");
+      field.value = text;
+      copyDialog.showModal();
+      field.focus();
+      field.select();
+      try { if (!document.execCommand("copy")) return; } catch { return; }
+      copyDialog.close();
+    }
+    if (button.isConnected) toast("Copied");
+  });
+  return button;
+}
+
 function renderMarkdown(el, text) {
   el.textContent = "";
   const lines = String(text).split(/\r\n|[\r\n\u2028\u2029]/);
@@ -851,6 +932,7 @@ function renderMarkdown(el, text) {
       const code = document.createElement("code");
       code.textContent = buf.join("\n");
       pre.appendChild(code);
+      if (code.textContent) pre.appendChild(copyButton("Copy code", code.textContent));
       el.appendChild(pre);
       continue;
     }
@@ -1139,7 +1221,8 @@ function thinkingOf(content) {
 }
 
 function renderFinal(el, message) {
-  renderMarkdown(el, textOf(message.content));
+  const text = textOf(message.content);
+  renderMarkdown(el, text);
   if (message.stopReason === "error" || message.stopReason === "aborted" || message.errorMessage) {
     const failure = document.createElement("div");
     failure.className = "failure";
@@ -1147,6 +1230,7 @@ function renderFinal(el, message) {
     failure.textContent = message.errorMessage ? `${label}: ${message.errorMessage}` : label;
     el.appendChild(failure);
   }
+  if (text.trim()) el.appendChild(copyButton("Copy response", text));
 }
 
 function addAssistantMessage(message, streaming, page = livePage) {
@@ -1193,6 +1277,7 @@ function addAssistantMessage(message, streaming, page = livePage) {
 }
 
 function renderSnapshot(s, reason) {
+  if (copyDialog.open) copyDialog.close();
   closePicker();
   if (!sessionAction?.pending || sessionAction.action === "rename") closeSessionDialog();
   sessionControls = !!s.commands?.some((c) => c.source === "builtin" && c.name === "name");
@@ -1275,6 +1360,7 @@ async function loadOlder() {
     olderCursor = page.older;
     btnOlder.hidden = !olderCursor;
     transcript.scrollTop = scrollTop + (transcript.scrollHeight - scrollHeight);
+    updateLatest();
     return true;
   } catch (err) {
     if (request === historyRequest) toast(`Could not load older messages: ${err.message}`);
@@ -1342,6 +1428,24 @@ function finalizeStream(message) {
   resetStream();
 }
 
+// Don't highlight metadata updates or activity hidden by the transcript filters.
+function hasOutput(d) {
+  const tools = !$("hide-tools").checked, thinking = !$("hide-thinking").checked;
+  if (d.type === "message_delta") {
+    return !!d.event?.delta?.trim() && (d.event.type === "text_delta" || thinking && d.event.type === "thinking_delta");
+  }
+  if (d.type === "message_start" || d.type === "message_end") {
+    const m = d.message;
+    if (m?.role === "toolResult") return tools;
+    if (m?.role !== "assistant") return m?.role === "user" && d.type === "message_start";
+    if (m.errorMessage || m.stopReason === "error" || m.stopReason === "aborted") return true;
+    if (typeof m.content === "string") return !!m.content.trim();
+    return m.content?.some(c => (c.type === "text" && c.text.trim()) ||
+      (thinking && c.type === "thinking") || (tools && c.type === "toolCall"));
+  }
+  return d.type === "custom" || d.type === "command" || d.type === "web_status" ||
+    tools && (d.type === "tool_start" || d.type === "tool_preview" || d.type === "tool_end");
+}
 function onMsg(d) {
   // Measure before changing the composer height or appending a tall message.
   const follow = (d.usage !== undefined || d.type === "message_start" || d.type === "message_end" ||
@@ -1431,6 +1535,11 @@ function onMsg(d) {
       break;
   }
   if (follow) pinBottom();
+  else if (!btnLatest.hidden && !btnLatest.classList.contains("unread") && hasOutput(d)) {
+    btnLatest.classList.add("unread");
+    btnLatest.textContent = "↓ New output";
+    btnLatest.ariaLabel = "Jump to latest — new output";
+  }
 }
 
 function connect() {
@@ -1598,14 +1707,17 @@ async function sendInput(mode) {
     if (busy) return toast("Wait for pi to finish before switching sessions.");
     return openSessionDialog(action.slice(1), null, true);
   }
-  const version = editVersion, route = navigation, drafts = savedDrafts;
+  const version = editVersion, route = navigation, drafts = savedDrafts, agent = prefix.slice(3);
   const { sessionId } = metaState;
   sending = true;
   updateControls();
   try {
     const r = await postToView("/api/message", { text, mode });
     const data = await r.json().catch(() => ({}));
-    if (r.ok && drafts.get(sessionId)?.version === version) drafts.delete(sessionId);
+    if (r.ok && drafts.get(sessionId)?.version === version) {
+      drafts.delete(sessionId);
+      sidebar?.updateDraft(agent);
+    }
     if (route !== navigation) return;
     if (r.status === 401) { showTokenOverlay("Unauthorized — enter the current token."); return; }
     if (!r.ok) {
@@ -1728,6 +1840,8 @@ function createSidebar() {
     pins = new Set(JSON.parse(localStorage.getItem("pir-pins") || "[]").slice(-128));
   } catch { /* storage disabled */ }
   const active = () => prefix.slice(3);
+  const sessionTitle = s => s.name || `Untitled · ${s.id.slice(0, 8)}`;
+  const matches = (s, q) => !q || [s.name, s.cwd, s.id].some(part => part?.toLowerCase().includes(q));
   const project = s => s.cwd?.split("/").filter(Boolean).pop() || s.cwd || "No folder";
   const needsAttention = s => !s.busy && (s.outcome === "error" || attention.has(s.id));
   function visibility(open) {
@@ -1751,6 +1865,16 @@ function createSidebar() {
   $("nav-close").onclick = $("nav-shade").onclick = () => expand(false);
   mobile.addEventListener("change", () => visibility(!mobile.matches && !compact));
 
+  function hasDraft(id) {
+    if (id === active() && metaState.sessionId) return !!inputEl.value || savedDrafts.has(metaState.sessionId);
+    const saved = views.get("/s/" + id);
+    return saved?.drafts.has(saved.sessionId) ?? false;
+  }
+  // Input edits and late send acknowledgements shouldn't rebuild the session list.
+  function updateDraft(id = active()) {
+    $("draft-" + id)?.toggleAttribute("hidden", !hasDraft(id));
+  }
+
   function row(s, showProject) {
     const item = document.createElement("div"), link = document.createElement("a");
     item.className = "agent";
@@ -1761,7 +1885,14 @@ function createSidebar() {
       item.classList.add("selected");
     }
     const title = document.createElement("strong"), info = document.createElement("small");
-    title.textContent = s.name || `Untitled · ${s.id.slice(0, 8)}`;
+    title.textContent = sessionTitle(s);
+    const draft = document.createElement("span");
+    draft.id = "draft-" + s.id;
+    draft.className = "draft";
+    draft.textContent = "✎";
+    draft.role = "img";
+    draft.ariaLabel = draft.title = "Unsent draft";
+    draft.hidden = !hasDraft(s.id);
     const state = document.createElement("span");
     const finished = attention.has(s.id);
     state.textContent = s.busy ? "Running" : s.outcome === "error" ? "Error" : finished ? "Finished" : "Idle";
@@ -1771,7 +1902,7 @@ function createSidebar() {
     const age = minutes < 1 ? "now" : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
     for (const part of [showProject && project(s), s.activity && age]) if (part) info.append(" · " + part);
     link.title = [title.textContent, s.cwd, s.id.slice(0, 8)].filter(Boolean).join("\n");
-    link.append(title, info);
+    link.append(draft, title, info);
     const pin = document.createElement("button");
     const pinned = pins.has(s.id);
     pin.id = "pin-" + s.id;
@@ -1800,7 +1931,7 @@ function createSidebar() {
     const recent = mode === "recent";
     const visible = rows.filter(s => {
       if (mode === "busy" && !s.busy || mode === "idle" && s.busy || mode === "attention" && !needsAttention(s) || mode === "pinned" && !pins.has(s.id)) return false;
-      return !q || [s.name, s.cwd, s.id].some(part => part?.toLowerCase().includes(q));
+      return matches(s, q);
     });
     visible.sort((a, b) => (recent ? b.activity - a.activity : a.cwd.localeCompare(b.cwd)) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const groups = new Map();
@@ -1838,6 +1969,7 @@ function createSidebar() {
     list.replaceChildren(fragment);
     if (focused) $(focused)?.focus({ preventScroll: true });
     $("empty-list").hidden = !rows.length || !!visible.length;
+    if (switcher.open) renderChoices(choice?.id);
   }
   search.oninput = filter.onchange = render;
   async function poll() {
@@ -1912,6 +2044,7 @@ function createSidebar() {
     transcript.scrollTop = saved.scroll;
   }
   function select(path) {
+    if (switcher.open) switcher.close();
     if (path !== prefix) {
       if (!remember()) {
         history.replaceState(null, "", prefix + "/" + location.search);
@@ -1931,6 +2064,7 @@ function createSidebar() {
       resetStream();
       livePage.tools.clear();
       transcript.replaceChildren();
+      updateLatest();
       if (prefix) connect();
     }
     document.body.classList.toggle("dashboard", !prefix);
@@ -1939,19 +2073,78 @@ function createSidebar() {
     render();
     if (prefix && mobile.matches) toggle.focus();
   }
+  function navigate(path) {
+    if (path !== prefix) history.pushState(null, "", path + "/" + location.search);
+    select(path);
+  }
   nav.addEventListener("click", e => {
     const link = e.target.closest("a");
     if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    const next = link.pathname.slice(0, -1);
-    if (next !== prefix) history.pushState(null, "", link.pathname + location.search);
-    select(next);
+    navigate(link.pathname.slice(0, -1));
   });
   window.addEventListener("popstate", () => select(location.pathname.slice(0, -1)));
+
+  // Search all known sessions without modifying the sidebar filters or opening a stream.
+  const query = $("switch-search"), options = $("switch-options");
+  let choice = null;
+  function highlight(option) {
+    choice?.setAttribute("aria-selected", "false");
+    choice = option;
+    if (!choice) return query.removeAttribute("aria-activedescendant");
+    query.setAttribute("aria-activedescendant", choice.id);
+    choice.setAttribute("aria-selected", "true");
+    choice.scrollIntoView({ block: "nearest" });
+  }
+  function renderChoices(previous) {
+    const q = query.value.trim().toLowerCase();
+    const found = rows.filter(s => matches(s, q)).sort((a, b) => b.activity - a.activity);
+    const items = found.map(s => {
+      const item = document.createElement("button"), name = document.createElement("strong"), detail = document.createElement("small");
+      item.id = "switch-" + s.id;
+      item.role = "option";
+      item.setAttribute("aria-selected", "false");
+      item.tabIndex = -1;
+      name.textContent = sessionTitle(s);
+      item.title = [name.textContent, s.cwd, s.id].join("\n");
+      detail.textContent = [s.id === active() && "Current", s.busy && "Running", s.cwd, s.id.slice(0, 8)].filter(Boolean).join(" · ");
+      item.append(name, detail);
+      item.onclick = () => navigate("/s/" + s.id);
+      return item;
+    });
+    options.replaceChildren(...items);
+    $("switch-hint").textContent = found.length ? "↑ ↓ Select · Enter Switch · Esc Cancel" : "No matching sessions";
+    highlight(items.find(el => el.id === previous) || items[0]);
+  }
+  document.addEventListener("keydown", e => {
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "k") return;
+    if (modelDialog.open || sessionDialog.open || copyDialog.open) return;
+    e.preventDefault();
+    if (switcher.open) return query.select();
+    more.open = $("clients").open = false;
+    query.value = "";
+    switcher.showModal();
+    renderChoices();
+  });
+  switcher.onclose = () => {
+    if (switcher.open) return;
+    query.value = "";
+    options.replaceChildren();
+    highlight(null);
+  };
+  query.oninput = () => renderChoices();
+  query.onkeydown = e => {
+    if (e.isComposing || !choice) return;
+    if (e.key === "ArrowDown") highlight(choice.nextElementSibling || options.firstElementChild);
+    else if (e.key === "ArrowUp") highlight(choice.previousElementSibling || options.lastElementChild);
+    else if (e.key === "Enter") choice.click();
+    else return;
+    e.preventDefault();
+  };
   select(prefix);
   poll();
   return {
-    hasFocus: () => nav.contains(document.activeElement), restore,
+    hasFocus: () => switcher.open || nav.contains(document.activeElement), restore, updateDraft,
     dismiss() {
       if (prefix && mobile.matches && !nav.hidden) { expand(false); return true; }
       return nav.contains(document.activeElement);

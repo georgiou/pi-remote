@@ -270,6 +270,7 @@ function makeClient(token: string, base: string, html: string, name = "") {
   for (const id of [
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions", "hide-thinking", "hide-tools",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
+    "btn-latest", "working", "copy-dialog", "copy-text", "switcher",
     "clients", "client-count", "client-list", "btn-older", "context-usage", "fleet", "fleet-rows", "fleet-count", "fleet-names", "fleet-toggle",
     "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",
     "thinking-select", "model-apply", "model-cancel", "model-note", "btn-rename", "btn-new", "cwd",
@@ -805,10 +806,17 @@ async function main() {
   const transcript = c1.byId.transcript;
   assert.equal(transcript.scrollTop, transcript.scrollHeight, "follow tall messages from the bottom");
   transcript.scrollTop = 0;
+  transcript.listeners.scroll();
+  const latest = c1.byId["btn-latest"];
+  assert.ok(!latest.hidden && !latest.classList.contains("unread"));
   emit("message_start", { message: { role: "assistant", content: [] } });
   emit("message_end", { message: { role: "assistant", content: [], stopReason: "aborted" } });
   await waitForText(c1.transcript, "Aborted", 2000, "aborted response");
   assert.equal(transcript.scrollTop, 0, "don't pull a reader down from history");
+  assert.ok(latest.classList.contains("unread"));
+  latest.listeners.click();
+  assert.equal(transcript.scrollTop, transcript.scrollHeight);
+  assert.ok(latest.hidden && !latest.classList.contains("unread"));
 
   // 7. Metadata deltas compose, even when they arrive separately.
   await checkModelPicker(c1, c2);

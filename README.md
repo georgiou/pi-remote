@@ -63,11 +63,12 @@ Repeat with a fresh pairing key for each additional agent. Use `/web hub pairs` 
 
 The dashboard groups agents by working directory. Expand a project, search by session name, folder or agent ID, or select **Recent** to sort by last activity. Click **☆** to pin an agent at the top in this browser.
 
+- **Keyboard:** Press Ctrl+K (⌘+K on Mac) to search all connected sessions by name, folder or agent ID, regardless of sidebar filters. Use ↑/↓ and Enter to switch or Esc to cancel.
 - **Desktop:** Use **☰** to collapse or reopen the sidebar. Select **pi-remote · Sessions** to return to the full dashboard.
 - **Mobile:** Tap **☰** to open the session drawer. Tap a session to switch or tap outside to dismiss it.
 - **Attention** shows failed runs and runs that finished in another session while this tab was open. Selecting a finished session clears its notification. The list refreshes every five seconds.
 
-Switching within a tab keeps drafts and reading positions in memory for up to 128 other agents, preferring to discard scroll positions before drafts. Each agent retains drafts for the last 64 sessions. Reloading the page clears them. Only the selected session streams its transcript.
+A pencil **✎** beside a session marks an unsent draft in this tab. Switching within a tab keeps drafts and reading positions in memory for up to 128 other agents, preferring to discard scroll positions before drafts. Each agent retains drafts for the last 64 sessions. Reloading the page clears them. Only the selected session streams its transcript.
 
 ### Restart after updating
 
@@ -100,8 +101,9 @@ If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separat
 - **■ Stop:** While the agent is working and the composer is empty, the arrow becomes a stop button. With a draft, press Esc or choose **⋯ → Stop generation** to keep your text and stop the run.
 - **Follow-up:** To wait until the current run finishes, use Ctrl+Enter (⌘+Enter on Mac) or **⋯ → Send follow-up**.
 - **Context:** Below the message box, pi shows the percentage used and the token count against the context limit. Long sessions load the reading after the transcript, without waiting for a new message. During a run the bar updates as pi saves messages and tool results, not token by token. `?` means pi doesn't have an estimate yet.
-- **History:** Scroll up to pause automatic following. Use **Load older messages** to read beyond the latest 100 entries. Your messages appear on the right. Hover over a message to see its source when available. Expand tool rows to inspect arguments and results. Images are omitted.
-- **Transcript filters:** Open **⋯** and choose **Hide thinking**, **Hide tools**, or both. Hide tools covers calls, previews and results. Selecting both gives you the text-only layout with thin dividers between messages. This browser remembers each choice. These filters only change the display, not what pi runs, saves or sends to the browser.
+- **History:** Scroll up to pause automatic following. The **↓** button highlights when new output arrives. Click it to jump to the latest message and resume following. Use **Load older messages** to read beyond the latest 100 entries. Your messages appear on the right. Hover over a message to see its source when available. Expand tool rows to inspect arguments and results. Images are omitted.
+- **Copy:** Use the copy button beside a completed reply for its original Markdown without thinking or tools. The button inside a code block copies just the code. Buttons appear on hover or keyboard focus and stay visible on touch screens.
+- **Transcript filters:** Open **⋯** and choose **Hide thinking**, **Hide tools**, or both. Hide tools covers calls, previews and results. Selecting both gives you the text-only layout with thin dividers between messages and a **Working…** indicator during a run. This browser remembers each choice. These filters only change the display, not what pi runs, saves or sends to the browser.
 - **Session:** Click the title to rename the session. Open **⋯** and choose **New session** or **Fork session** while idle. These actions affect the terminal and every connected tab. Fork restores the selected prompt for editing without sending it.
 - **Model:** Click the model name while idle to change the model or thinking level for this session only.
 - **Commands:** Type `/` for suggestions and press Tab to complete. `/name`, `/new` and `/fork` are available in the browser. Use the terminal for hub management and sharing changes.

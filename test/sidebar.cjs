@@ -25,6 +25,7 @@ async function test() {
       return route.fulfill({ contentType: 'text/html', body: html });
     });
     await page.addInitScript(rows => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
       window.streams = new Set();
       window.EventSource = class extends EventTarget {
         constructor(url) {
@@ -105,6 +106,54 @@ async function test() {
       await page.keyboard.press('Escape');
       assert(!await page.isVisible('#more-actions'));
     };
+    const checkLatestAndCopy = async () => {
+      const latest = page.locator('#btn-latest');
+      await latest.waitFor({ state: 'visible' });
+      await page.click('#more summary');
+      await toggleFilter('Hide thinking');
+      await toggleFilter('Hide tools');
+      await page.keyboard.press('Escape');
+      assert(await page.isVisible('#working'));
+      const scroll = () => page.locator('#transcript').evaluate(el => el.scrollTop);
+      const top = await scroll();
+      await send({ type: 'usage', usage: { tokens: 26000, contextWindow: 100000, percent: 26 } });
+      await send({ type: 'tool_start', toolCallId: 't', toolName: 'read', args: { path: 'hidden' } });
+      await send({ type: 'message_start', message: { role: 'assistant', content: [] } });
+      await send({ type: 'message_delta', event: { type: 'thinking_delta', delta: 'hidden thoughts' } });
+      assert.equal(await latest.innerText(), '↓', 'metadata and hidden output do not light up the jump button');
+      await send({ type: 'message_delta', event: { type: 'text_delta', delta: 'Partial answer' } });
+      await page.waitForSelector('#btn-latest.unread');
+      assert.equal(await scroll(), top);
+      await snap('new-output');
+      await latest.click();
+      assert(!await latest.isVisible());
+      const code = '  const html = "<img src=x>";\n  console.log(html);';
+      const markdown = '**Done**\n\n```js\n' + code + '\n```';
+      await send({ type: 'message_end', message: { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'hidden thoughts' }, { type: 'text', text: markdown },
+      ] } });
+      assert(await page.locator('#transcript').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
+      const answer = page.locator('.assistant').last();
+      assert.equal(await answer.locator('img').count(), 0);
+      await answer.locator('code').hover();
+      await snap('copy');
+      await answer.getByRole('button', { name: 'Copy response' }).click();
+      assert.equal(await page.evaluate(() => window.copied), markdown);
+      const copyCode = answer.getByRole('button', { name: 'Copy code' });
+      await copyCode.click();
+      assert.equal(await page.evaluate(() => window.copied), code);
+      await page.evaluate(() => { navigator.clipboard.writeText = undefined; document.execCommand = () => false; });
+      await copyCode.click();
+      assert.equal(await page.locator('#copy-text').evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), code);
+      await page.keyboard.press('Escape');
+      assert(!await page.isVisible('#copy-dialog'));
+      await send({ type: 'agent', phase: 'settled', busy: false });
+      assert(!await page.isVisible('#working'));
+      await page.click('#more summary');
+      await toggleFilter('Hide thinking');
+      await toggleFilter('Hide tools');
+      await page.keyboard.press('Escape');
+    };
     const checkFilters = async () => {
       const rows = () => page.locator('#transcript > :visible').evaluateAll(els =>
         els.map(el => [el.innerText.trim(), getComputedStyle(el).borderTopWidth]));
@@ -114,11 +163,13 @@ async function test() {
       await page.click('#more summary');
       await toggleFilter('Hide tools');
       assert(!await page.isVisible('.tool'));
+      assert(!await page.isVisible('#working'));
       assert.equal(await page.locator('.thinking:visible').count(), 3);
       assert((await rows()).every(([, border]) => border === '0px'));
       await snap('hide-tools');
       await toggleFilter('Hide thinking');
       await page.keyboard.press('Escape');
+      assert(await page.isVisible('#working'));
       assert.deepEqual(await rows(), saved, 'no leading divider, tool rows or thinking-only gaps');
       await send({ type: 'message_end', message: { role: 'toolResult', toolName: 'read', toolCallId: 'x', content: 'File contents' } });
       await send({ type: 'message_start', message: { role: 'assistant', content: [] } });
@@ -159,6 +210,7 @@ async function test() {
       assert(!await page.isVisible('.tool'));
     };
     const link = i => '#agent-' + sessions[i].id;
+    const draft = i => page.isVisible(link(i) + ' .draft');
     const open = async i => {
       await page.click(link(i));
       await page.waitForFunction(name => document.getElementById('meta').textContent === name && !document.getElementById('input').disabled, sessions[i].name);
@@ -176,21 +228,52 @@ async function test() {
     await page.click('#pin-' + sessions[1].id);
     assert.match(await page.locator('#sessions summary').first().innerText(), /Pinned/);
     await snap('dashboard');
-    await open(0);
+    await page.selectOption('#nav-filter', 'attention');
+    await page.keyboard.press('Control+k');
+    await page.fill('#switch-search', 'not found');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => window.streams.size), 0);
+    await page.fill('#switch-search', 'pi-remote');
+    assert.equal(await page.locator('#switch-options button').count(), 2, 'switcher ignores sidebar filters');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('#switch-options [aria-selected=true] strong').innerText(), sessions[1].name);
+    await page.keyboard.press('ArrowUp');
+    await snap('switcher');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#input:enabled');
+    assert.equal(await page.locator('#meta').innerText(), sessions[0].name);
+    assert.equal(await page.inputValue('#nav-filter'), 'attention');
+    await page.selectOption('#nav-filter', 'all');
     assert(!await page.isVisible('#fleet'));
     await showExtensions();
     await snap('extensions');
     await page.fill('#input', 'private draft');
+    assert(await draft(0) && !await draft(1));
+    await page.keyboard.press('Meta+k');
+    assert(await page.isVisible('#switcher'));
+    await page.keyboard.press('Escape'); // must not abort the busy agent
+    assert(!await page.isVisible('#switcher'));
     await checkFilterScroll();
+    await checkLatestAndCopy();
     assert.equal(await page.inputValue('#input'), 'private draft');
     await page.evaluate(() => { document.getElementById('transcript').scrollTop = 210; });
     await snap('sidebar');
-    await open(1);
+    await page.keyboard.press('Control+k');
+    await page.fill('#switch-search', sessions[1].id);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(name => document.getElementById('meta').textContent === name, sessions[1].name);
+    assert(await draft(0) && !await draft(1), 'draft flags are route-scoped even for identical session IDs');
+    assert(!await page.isVisible('#btn-latest'));
     assert(!await page.isVisible('#fleet'));
     assert.equal(await page.locator('.custom').count(), 0);
     assert(!await page.isVisible('#context-usage'), 'do not carry the previous session’s reading across routes');
     assert.equal(await page.inputValue('#input'), '');
     await page.fill('#input', 'another draft');
+    assert(await draft(1));
+    await page.fill('#input', '');
+    assert(!await draft(1));
+    await page.fill('#input', 'another draft');
+    assert(!await page.evaluate(() => JSON.stringify(localStorage).includes('draft')));
     await page.goBack();
     await page.waitForFunction(() => document.getElementById('input').value === 'private draft');
     assert.equal(await page.locator('#transcript').evaluate(el => el.scrollTop), 210);
@@ -217,11 +300,31 @@ async function test() {
     await page.click('#nav-toggle');
     await open(2);
     await checkFilters();
+
+    // Simulate a slow acknowledgement after switching agents. Only its draft clears.
+    const endpoint = `http://localhost:4173/s/${sessions[2].id}/api/message`;
+    const pending = Promise.withResolvers();
+    await page.route(endpoint, async route => {
+      await pending.promise;
+      await route.fulfill({ json: { ok: true } });
+    });
+    const sent = page.waitForRequest(endpoint);
+    await page.fill('#input', 'pending steer');
+    await page.click('#btn-send');
+    await sent;
     await page.click('#nav-toggle');
+    await open(1);
+    await page.fill('#input', 'different route');
+    await page.click('#nav-toggle');
+    assert(await draft(2) && await draft(1));
+    pending.resolve();
+    await page.locator(link(2) + ' .draft').waitFor({ state: 'hidden' });
+    assert(await draft(1));
+    assert.equal(await page.inputValue('#input'), 'different route');
     await page.click('#nav-home');
     assert.equal(await page.evaluate(() => window.streams.size), 0);
     assert.deepEqual(errors, []);
-    console.log('ok — dashboard, filters, pins, one stream, navigation, drafts, scroll, mobile drawer and transcript filters');
+    console.log('ok — dashboard, keyboard switching, drafts, one stream, scroll, jump to latest, copy, mobile drawer and transcript filters');
   } finally { await browser.close(); }
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });
