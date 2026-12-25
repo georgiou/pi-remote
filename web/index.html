@@ -70,8 +70,10 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 #more summary::-webkit-details-marker { display: none; }
 #more[open] summary, #more summary:hover { background: var(--bg); }
 #more-actions { position: absolute; top: calc(100% + 5px); right: 0; z-index: 9; padding: 5px; width: 200px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 32px #0006; }
-#more-actions button { width: 100%; text-align: left; background: transparent; border: none; min-height: 42px; font-size: 14px; }
-#more-actions button:hover:not(:disabled) { background: var(--bg); }
+#more-actions button, #more-actions label { width: 100%; text-align: left; background: transparent; border: none; min-height: 42px; font-size: 14px; }
+#more-actions label { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-radius: 8px; cursor: pointer; }
+#more-actions input { margin: 0; width: 16px; height: 16px; color-scheme: dark; accent-color: var(--accent); cursor: pointer; }
+#more-actions button:hover:not(:disabled), #more-actions label:hover { background: var(--bg); }
 #more-actions #btn-stop { color: var(--err); border-top: 1px solid var(--border); border-radius: 0; }
 #btn-model { display: flex; align-items: center; gap: 8px; max-width: 100%; flex: none; padding: 7px 10px; font: 12px/1.5 var(--mono); color: var(--accent); }
 #btn-model::after { content: "▾"; }
@@ -123,7 +125,13 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 /* The transcript gap already separates rows. Only add paragraph spacing inside a message. */
 .msg.assistant .text > p:first-child { margin-top: 0; }
 .msg.assistant .text > p:last-child { margin-bottom: 0; }
-details.thinking:not([hidden]) + .text:not(:empty) { margin-top: 4px; }
+#transcript:not(.text-only) details.thinking:not([hidden]) + .text:not(:empty) { margin-top: 4px; }
+/* Keep disclosures mounted so changing views never loses open rows or live updates. */
+#transcript.text-only details.thinking, #transcript.text-only details.tool,
+#transcript.text-only .assistant:has(.text:empty) { display: none; }
+#transcript.text-only .user { margin-block: 0; }
+/* Skip any number of hidden turns, including before the first text message. */
+#transcript.text-only .msg:not(:has(.text:empty)) ~ .msg { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 10px; }
 /* Keep the parent line height and use the gap for a full-row tap target. */
 details.thinking, details.tool { font-size: 12.5px; line-height: 1lh; }
 details.thinking summary, details.tool summary { cursor: pointer; padding-block: 2px; margin-block: -2px; }
@@ -240,6 +248,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
       <button id="btn-abort" hidden title="Stop generation (Esc)">Stop generation</button>
       <button id="btn-new" aria-haspopup="dialog" disabled>New session</button>
       <button id="btn-fork" aria-haspopup="dialog" disabled>Fork session</button>
+      <label title="Hide thinking, tool calls and results in this browser">Text only<input id="text-only" type="checkbox" autocomplete="off"></label>
       <button id="btn-stop" class="danger" disabled>Stop server</button>
     </div>
   </details>
@@ -512,6 +521,16 @@ function atBottom() {
 function pinBottom() {
   transcript.scrollTop = transcript.scrollHeight;
 }
+
+const textOnly = $("text-only");
+try { textOnly.checked = localStorage.getItem("pir-text-only") === "1"; } catch { /* storage disabled */ }
+transcript.classList.toggle("text-only", textOnly.checked);
+textOnly.addEventListener("change", () => {
+  const follow = atBottom();
+  transcript.classList.toggle("text-only", textOnly.checked);
+  if (follow) pinBottom();
+  try { localStorage.setItem("pir-text-only", textOnly.checked ? "1" : "0"); } catch { /* storage disabled */ }
+});
 
 // ---------------------------------------------------------- session actions
 
@@ -1148,7 +1167,7 @@ function addAssistantMessage(message, streaming, page = livePage) {
     textEl.classList.add("streaming-cursor");
     textEl.style.whiteSpace = "pre-wrap";
     textEl.style.wordBreak = "break-word";
-    textEl.textContent = streamTextBuf;
+    renderStreamText();
   } else {
     renderFinal(textEl, message);
   }
@@ -1266,6 +1285,11 @@ function onDelta(d) {
   }
 }
 
+function renderStreamText() {
+  // Whitespace alone should not reveal an empty turn in Text only mode.
+  streamEl.textContent = streamTextBuf.trim() ? streamTextBuf : "";
+}
+
 function renderStreamThink() {
   if (!streamThinkEl) return;
   streamThinkEl.textContent = streamThinkBuf;
@@ -1277,7 +1301,7 @@ function flushStream() {
   const follow = atBottom();
   streamDirty = false;
   renderStreamThink();
-  streamEl.textContent = streamTextBuf;
+  renderStreamText();
   if (follow) pinBottom();
 }
 

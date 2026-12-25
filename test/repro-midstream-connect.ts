@@ -159,6 +159,7 @@ class FakeEl {
   style: any = {};
   hidden = false;
   disabled = false;
+  checked = false;
   open = false;
   value = "";
   title = "";
@@ -267,7 +268,7 @@ class SSEClient {
 function makeClient(token: string, base: string, html: string, name = "") {
   const byId: Record<string, FakeEl> = {};
   for (const id of [
-    "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions",
+    "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions", "text-only",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
     "clients", "client-count", "client-list", "btn-older", "context-usage", "fleet", "fleet-rows", "fleet-count", "fleet-names", "fleet-toggle",
     "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",

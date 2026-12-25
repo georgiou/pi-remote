@@ -38,6 +38,15 @@ async function test() {
               role: i % 3 === 0 ? 'user' : 'assistant', content: `${s.name}: message ${i}`,
             }})),
           };
+          if (s === rows[2]) {
+            const thinking = { type: 'thinking', thinking: 'Planning.' };
+            snapshot.entries = [
+              { role: 'assistant', content: [thinking] },
+              { role: 'user', content: 'Check the layout.' },
+              { role: 'assistant', content: [thinking, { type: 'text', text: 'Checking.' }] },
+              { role: 'assistant', content: [thinking, { type: 'toolCall', id: 'x', name: 'read', arguments: { path: 'web/index.html' } }] },
+            ].map((message, i) => ({ kind: 'message', id: String(i), message }));
+          }
           setTimeout(() => this.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify(snapshot) })), 20);
         }
         close() { window.streams.delete(this); }
@@ -82,6 +91,38 @@ async function test() {
       assert.match(await page.locator('#fleet-rows').innerText(), /Updating <script>/);
       await page.waitForFunction(() => document.querySelector('.custom').getBoundingClientRect().bottom <= document.querySelector('#composer').getBoundingClientRect().top);
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    };
+    const checkTextOnly = async () => {
+      const toggle = async () => {
+        await page.click('#more summary');
+        await page.locator('#more-actions').getByText('Text only').click();
+        assert(!await page.isVisible('#more-actions'));
+      };
+      const rows = () => page.locator('#transcript > :visible').evaluateAll(els =>
+        els.map(el => [el.innerText.trim(), getComputedStyle(el).borderTopWidth]));
+      const saved = [['Check the layout.', '0px'], ['Checking.', '1px']];
+      await page.click('.tool summary');
+      await toggle();
+      assert.deepEqual(await rows(), saved, 'no leading divider, tool rows or thinking-only gaps');
+      await send({ type: 'message_end', message: { role: 'toolResult', toolName: 'read', toolCallId: 'x', content: 'File contents' } });
+      await send({ type: 'message_start', message: { role: 'assistant', content: [] } });
+      await send({ type: 'message_delta', event: { type: 'thinking_delta', delta: 'Reviewing.' } });
+      await send({ type: 'message_delta', event: { type: 'text_delta', delta: '\n' } });
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assert.deepEqual(await rows(), saved, 'no empty streaming cursor or separator');
+      await send({ type: 'message_delta', event: { type: 'text_delta', delta: 'Looks good.' } });
+      await page.waitForSelector('.streaming-cursor:visible');
+      assert.deepEqual(await rows(), [...saved, ['Looks good.', '1px']]);
+      await snap('text-only');
+      await toggle();
+      assert.match(await page.locator('.tool[open]:visible .result').innerText(), /File contents/);
+      assert.equal(await page.locator('.thinking:visible').count(), 4);
+      assert((await rows()).every(([, border]) => border === '0px'));
+      await toggle();
+      await page.reload();
+      await page.waitForSelector('.msg.user');
+      assert(await page.isChecked('#text-only'));
+      assert.deepEqual(await rows(), saved, 'the preference applies to the next snapshot');
     };
     const link = i => '#agent-' + sessions[i].id;
     const open = async i => {
@@ -138,10 +179,13 @@ async function test() {
     assert(!await page.isVisible('#fleet'));
     assert.equal(await page.inputValue('#input'), 'another draft');
     await page.click('#nav-toggle');
+    await open(2);
+    await checkTextOnly();
+    await page.click('#nav-toggle');
     await page.click('#nav-home');
     assert.equal(await page.evaluate(() => window.streams.size), 0);
     assert.deepEqual(errors, []);
-    console.log('ok — dashboard, filters, pins, one stream, navigation, drafts, scroll and mobile drawer');
+    console.log('ok — dashboard, filters, pins, one stream, navigation, drafts, scroll, mobile drawer and text only');
   } finally { await browser.close(); }
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });
