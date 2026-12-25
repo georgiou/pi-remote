@@ -92,17 +92,33 @@ async function test() {
       await page.waitForFunction(() => document.querySelector('.custom').getBoundingClientRect().bottom <= document.querySelector('#composer').getBoundingClientRect().top);
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
     };
-    const checkTextOnly = async () => {
-      const toggle = async () => {
-        await page.click('#more summary');
-        await page.locator('#more-actions').getByText('Text only').click();
-        assert(!await page.isVisible('#more-actions'));
-      };
+    const toggleFilter = name => page.locator('#more-actions').getByText(name, { exact: true }).click();
+    const checkFilterScroll = async () => {
+      const line = page.locator('[data-entry="25"] .text');
+      await line.evaluate(el => el.scrollIntoView({ block: 'start' }));
+      const { y } = await line.boundingBox();
+      await page.click('#more summary');
+      for (const filter of ['Hide thinking', 'Hide tools', 'Hide thinking', 'Hide tools']) {
+        await toggleFilter(filter);
+        assert.equal((await line.boundingBox()).y, y, 'keep the same text in view across filter changes');
+      }
+      await page.keyboard.press('Escape');
+      assert(!await page.isVisible('#more-actions'));
+    };
+    const checkFilters = async () => {
       const rows = () => page.locator('#transcript > :visible').evaluateAll(els =>
         els.map(el => [el.innerText.trim(), getComputedStyle(el).borderTopWidth]));
       const saved = [['Check the layout.', '0px'], ['Checking.', '1px']];
+      await page.locator('.thinking summary:visible').first().click();
       await page.click('.tool summary');
-      await toggle();
+      await page.click('#more summary');
+      await toggleFilter('Hide tools');
+      assert(!await page.isVisible('.tool'));
+      assert.equal(await page.locator('.thinking:visible').count(), 3);
+      assert((await rows()).every(([, border]) => border === '0px'));
+      await snap('hide-tools');
+      await toggleFilter('Hide thinking');
+      await page.keyboard.press('Escape');
       assert.deepEqual(await rows(), saved, 'no leading divider, tool rows or thinking-only gaps');
       await send({ type: 'message_end', message: { role: 'toolResult', toolName: 'read', toolCallId: 'x', content: 'File contents' } });
       await send({ type: 'message_start', message: { role: 'assistant', content: [] } });
@@ -114,15 +130,33 @@ async function test() {
       await page.waitForSelector('.streaming-cursor:visible');
       assert.deepEqual(await rows(), [...saved, ['Looks good.', '1px']]);
       await snap('text-only');
-      await toggle();
+      await page.click('#more summary');
+      await toggleFilter('Hide tools');
       assert.match(await page.locator('.tool[open]:visible .result').innerText(), /File contents/);
-      assert.equal(await page.locator('.thinking:visible').count(), 4);
+      assert.equal(await page.locator('.thinking:visible').count(), 0);
+      assert.equal(await page.locator('.assistant:visible').count(), 2, 'no empty thinking-only rows');
       assert((await rows()).every(([, border]) => border === '0px'));
-      await toggle();
+      await snap('hide-thinking');
+      await toggleFilter('Hide thinking');
+      assert.equal(await page.locator('.thinking:visible').count(), 4);
+      assert.equal(await page.locator('.thinking[open] pre').innerText(), 'Planning.');
+
+      // Older installations used a single setting. Each filter can override it separately.
+      await page.evaluate(() => {
+        localStorage.removeItem('pir-hide-thinking');
+        localStorage.removeItem('pir-hide-tools');
+        localStorage.setItem('pir-text-only', '1');
+      });
       await page.reload();
       await page.waitForSelector('.msg.user');
-      assert(await page.isChecked('#text-only'));
-      assert.deepEqual(await rows(), saved, 'the preference applies to the next snapshot');
+      assert(await page.isChecked('#hide-thinking') && await page.isChecked('#hide-tools'));
+      assert.deepEqual(await rows(), saved, 'restore the previous text-only preference');
+      await page.click('#more summary');
+      await toggleFilter('Hide thinking');
+      await page.reload();
+      await page.waitForSelector('.thinking:visible');
+      assert(!await page.isChecked('#hide-thinking') && await page.isChecked('#hide-tools'));
+      assert(!await page.isVisible('.tool'));
     };
     const link = i => '#agent-' + sessions[i].id;
     const open = async i => {
@@ -147,6 +181,8 @@ async function test() {
     await showExtensions();
     await snap('extensions');
     await page.fill('#input', 'private draft');
+    await checkFilterScroll();
+    assert.equal(await page.inputValue('#input'), 'private draft');
     await page.evaluate(() => { document.getElementById('transcript').scrollTop = 210; });
     await snap('sidebar');
     await open(1);
@@ -180,12 +216,12 @@ async function test() {
     assert.equal(await page.inputValue('#input'), 'another draft');
     await page.click('#nav-toggle');
     await open(2);
-    await checkTextOnly();
+    await checkFilters();
     await page.click('#nav-toggle');
     await page.click('#nav-home');
     assert.equal(await page.evaluate(() => window.streams.size), 0);
     assert.deepEqual(errors, []);
-    console.log('ok — dashboard, filters, pins, one stream, navigation, drafts, scroll, mobile drawer and text only');
+    console.log('ok — dashboard, filters, pins, one stream, navigation, drafts, scroll, mobile drawer and transcript filters');
   } finally { await browser.close(); }
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });

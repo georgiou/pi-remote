@@ -8,7 +8,7 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 ## Unreleased
 
-- ✅ **⋯ → Text only** hides thinking and tool rows in live and saved messages, leaving a thin divider between messages. The browser remembers the preference. Verified in standalone and hub layouts with Chromium.
+- ✅ Independent **Hide thinking** and **Hide tools** filters in **⋯** for live and saved messages. Both together retain the former text-only layout and dividers. Preserve existing preferences, open rows and reading position when toggling.
 - ✅ Fill in context usage after a paged connection without a new prompt. Keep the previous reading visible during a run, and refresh during long tool calls and at turn boundaries without projecting on every delta.
 
 - ✅ Render displayed native extension messages live and in history. Filter private details, hidden messages, nested tool calls and non-display content. Show tool duration and concise subagent call summaries.

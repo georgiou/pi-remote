@@ -69,7 +69,7 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 #more summary { cursor: pointer; list-style: none; font-size: 22px; text-align: center; width: 40px; line-height: 40px; border-radius: 9px; }
 #more summary::-webkit-details-marker { display: none; }
 #more[open] summary, #more summary:hover { background: var(--bg); }
-#more-actions { position: absolute; top: calc(100% + 5px); right: 0; z-index: 9; padding: 5px; width: 200px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 32px #0006; }
+#more-actions { position: absolute; top: calc(100% + 5px); right: 0; z-index: 9; padding: 5px; width: 200px; max-height: calc(100dvh - 64px); overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 32px #0006; }
 #more-actions button, #more-actions label { width: 100%; text-align: left; background: transparent; border: none; min-height: 42px; font-size: 14px; }
 #more-actions label { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-radius: 8px; cursor: pointer; }
 #more-actions input { margin: 0; width: 16px; height: 16px; color-scheme: dark; accent-color: var(--accent); cursor: pointer; }
@@ -125,13 +125,13 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 /* The transcript gap already separates rows. Only add paragraph spacing inside a message. */
 .msg.assistant .text > p:first-child { margin-top: 0; }
 .msg.assistant .text > p:last-child { margin-bottom: 0; }
-#transcript:not(.text-only) details.thinking:not([hidden]) + .text:not(:empty) { margin-top: 4px; }
+#transcript:not(.hide-thinking) details.thinking:not([hidden]) + .text:not(:empty) { margin-top: 4px; }
 /* Keep disclosures mounted so changing views never loses open rows or live updates. */
-#transcript.text-only details.thinking, #transcript.text-only details.tool,
-#transcript.text-only .assistant:has(.text:empty) { display: none; }
-#transcript.text-only .user { margin-block: 0; }
-/* Skip any number of hidden turns, including before the first text message. */
-#transcript.text-only .msg:not(:has(.text:empty)) ~ .msg { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 10px; }
+#transcript.hide-tools details.tool, #transcript.hide-thinking details.thinking,
+#transcript.hide-thinking .assistant:has(.text:empty) { display: none; }
+/* Both filters together keep the text-only layout. Skip hidden turns before the first message. */
+#transcript.hide-thinking.hide-tools .user { margin-block: 0; }
+#transcript.hide-thinking.hide-tools .msg:not(:has(.text:empty)) ~ .msg { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 10px; }
 /* Keep the parent line height and use the gap for a full-row tap target. */
 details.thinking, details.tool { font-size: 12.5px; line-height: 1lh; }
 details.thinking summary, details.tool summary { cursor: pointer; padding-block: 2px; margin-block: -2px; }
@@ -248,7 +248,8 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
       <button id="btn-abort" hidden title="Stop generation (Esc)">Stop generation</button>
       <button id="btn-new" aria-haspopup="dialog" disabled>New session</button>
       <button id="btn-fork" aria-haspopup="dialog" disabled>Fork session</button>
-      <label title="Hide thinking, tool calls and results in this browser">Text only<input id="text-only" type="checkbox" autocomplete="off"></label>
+      <label>Hide thinking<input id="hide-thinking" type="checkbox" autocomplete="off"></label>
+      <label title="Hide tool calls, previews and results">Hide tools<input id="hide-tools" type="checkbox" autocomplete="off"></label>
       <button id="btn-stop" class="danger" disabled>Stop server</button>
     </div>
   </details>
@@ -522,15 +523,28 @@ function pinBottom() {
   transcript.scrollTop = transcript.scrollHeight;
 }
 
-const textOnly = $("text-only");
-try { textOnly.checked = localStorage.getItem("pir-text-only") === "1"; } catch { /* storage disabled */ }
-transcript.classList.toggle("text-only", textOnly.checked);
-textOnly.addEventListener("change", () => {
-  const follow = atBottom();
-  transcript.classList.toggle("text-only", textOnly.checked);
-  if (follow) pinBottom();
-  try { localStorage.setItem("pir-text-only", textOnly.checked ? "1" : "0"); } catch { /* storage disabled */ }
-});
+for (const id of ["hide-thinking", "hide-tools"]) {
+  const checkbox = $(id), key = "pir-" + id;
+  try {
+    // Each new preference overrides the former combined setting independently.
+    checkbox.checked = (localStorage.getItem(key) ?? localStorage.getItem("pir-text-only")) === "1";
+  } catch { /* storage disabled */ }
+  transcript.classList.toggle(id, checkbox.checked);
+  checkbox.addEventListener("change", () => {
+    const follow = atBottom();
+    // Anchor to content that survives the toggle, not a row whose padding changes.
+    const other = id === "hide-tools" ? ".thinking" : ".tool";
+    const { top, bottom } = transcript.getBoundingClientRect();
+    const anchor = !follow && Array.from(transcript.querySelectorAll(
+      `.user .body, .text:not(:empty), .custom .label, .web-status, .cmdline, .compaction, ${other}`
+    )).find(el => el.getBoundingClientRect().bottom > top);
+    const y = anchor && anchor.getBoundingClientRect().top;
+    transcript.classList.toggle(id, checkbox.checked);
+    if (follow) pinBottom();
+    else if (anchor) transcript.scrollTop += anchor.getBoundingClientRect().top - (y < bottom ? y : top);
+    try { localStorage.setItem(key, checkbox.checked ? "1" : "0"); } catch { /* storage disabled */ }
+  });
+}
 
 // ---------------------------------------------------------- session actions
 
@@ -632,7 +646,8 @@ async function confirmSession() {
 btnRename.addEventListener("click", () => openSessionDialog("rename"));
 btnNew.addEventListener("click", () => openSessionDialog("new"));
 $("btn-fork").addEventListener("click", () => openSessionDialog("fork"));
-$("more-actions").addEventListener("click", () => { more.open = false; });
+// Leave the menu open while adjusting either transcript filter.
+$("more-actions").addEventListener("click", e => { if (e.target.closest("button")) more.open = false; });
 document.addEventListener("click", e => { if (!more.contains(e.target)) more.open = false; });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open) return;
@@ -1286,7 +1301,7 @@ function onDelta(d) {
 }
 
 function renderStreamText() {
-  // Whitespace alone should not reveal an empty turn in Text only mode.
+  // Whitespace alone should not reveal an empty turn when thinking is hidden.
   streamEl.textContent = streamTextBuf.trim() ? streamTextBuf : "";
 }
 
