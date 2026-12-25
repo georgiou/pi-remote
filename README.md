@@ -72,6 +72,8 @@ A pencil **✎** beside a session marks an unsent draft in this tab. Switching w
 
 ### Restart after updating
 
+**v0.7.0 changes the default for newly started hubs.** Local pairing lets processes with access to `~/.pi/remote/join.sock` register an agent. If you share your pi home with untrusted processes, [set `hub.pairing` to `"manual"`](#require-manual-pairing) before starting the hub. Browser authentication is still required.
+
 After `pi update git:github.com/georgiou/pi-remote`, run these commands in the launching pi terminal:
 
 ```text
@@ -83,7 +85,7 @@ The worker checks the original launcher's `PATH` for Node again on restart, so a
 
 The background hub reloads its code, keeping the same addresses, browser login, management key and agent pairings **in memory only**. Disconnected agents watch for the hub socket to return and reconnect with a short randomized delay. If the socket is missing, they also check every five minutes. If watching is unavailable, retries back off to at most one minute. Leave browser tabs open; if an agent was unavailable during the restart, select it again on the dashboard. Refresh the page for updated browser code. Run `/reload` in each agent to pick up agent-side changes. If the link needs upgrading, it reconnects with the existing key; select it again on the dashboard. Compatible reloads keep the same URL.
 
-**Upgrading from v0.6.0:** `/web hub restart` keeps the hub in manual mode. New agents will still ask for a key. To switch to local pairing, run `/web hub stop` then `/web hub start` and use `/web restart` in the other agents.
+**Upgrading a running v0.6.0 hub:** `/web hub restart` preserves manual pairing. To enable local pairing instead, run `/web hub stop` then `/web hub start` and use `/web restart` in the other updated agents. This replaces random browser and management keys and clears interactive pairings. Use `/web hub status` for the new credentials.
 
 **First upgrade from a version without `hub restart`:** the old worker can't hand off its keys. Stop and start it once and pair the agents again. After that, use `/web hub restart` instead of stop/start. A crash, reboot or explicit stop still loses interactive pairings.
 
@@ -215,4 +217,4 @@ pi update git:github.com/georgiou/pi-remote
 pi remove git:github.com/georgiou/pi-remote
 ```
 
-For an update, follow [Restart after updating](#restart-after-updating). Before removal, stop the background hub. Restart pi or run `/reload` afterward. To install a specific release instead of tracking the default branch, append the tag to the install source, for example `pi install git:github.com/georgiou/pi-remote@v0.6.0`.
+For an update, follow [Restart after updating](#restart-after-updating). Before removal, stop the background hub. Restart pi or run `/reload` afterward. To install a specific release instead of tracking the default branch, append the tag to the install source, for example `pi install git:github.com/georgiou/pi-remote@v0.7.0`.

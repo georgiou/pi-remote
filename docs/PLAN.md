@@ -6,7 +6,11 @@ Roadmap and current status. Architecture lives in `docs/DESIGN.md`; working rule
 
 - ✅ done & verified · 🔶 done, verification pending · ⬜ planned · ➖ out of scope (decided)
 
-## Unreleased
+## v0.7.0, pi 1.10.0 and 1.11.0
+
+**Pairing change:** New hubs default to local pairing. Processes with access to `~/.pi/remote/join.sock` can register an agent. Set `hub.pairing` to `"manual"` before starting a hub shared with untrusted processes. Browser and management authentication are unchanged.
+
+**Upgrading a running v0.6.0 background hub:** After updating, `/reload` and `/web hub restart` preserve manual pairing and credentials. To enable local pairing, stop and start the hub instead, then run `/web restart` in the other updated agents. A cold start replaces random keys and clears interactive pairings. See [Restart after updating](../README.md#restart-after-updating).
 
 - ✅ Jump to the latest output, copy replies or fenced code, and show **Working…** in text-only mode. Mark unsent drafts and switch hub sessions with Ctrl/⌘+K using the existing session list.
 - ✅ Independent **Hide thinking** and **Hide tools** filters in **⋯** for live and saved messages. Both together retain the former text-only layout and dividers. Preserve existing preferences, open rows and reading position when toggling.
