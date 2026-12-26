@@ -183,6 +183,7 @@ export class RemoteServer {
   private historyCursors = new Set<string>();
   private previews = new Map<string, { pending?: string; sent?: string }>();
   private previewTimer?: NodeJS.Timeout;
+  private pingTimer?: NodeJS.Timeout;
   private customTimer?: NodeJS.Timeout;
   private customLeaf: string | null = null;
   private fleet: Fleet = null;
@@ -241,7 +242,6 @@ export class RemoteServer {
     this.resetUsage();
     return this.clients.size ? this.contextUsage(ctx) : null;
   }
-  private pingTimer?: ReturnType<typeof setInterval>;
 
   readonly hub?: HubLink;
 
@@ -346,16 +346,6 @@ export class RemoteServer {
     else await this.listen(servers);
     this.httpServers = servers;
     this.running = true;
-    this.pingTimer = setInterval(() => {
-      for (const res of this.clients.keys()) {
-        try {
-          res.write(": ping\n\n");
-        } catch {
-          /* ignore */
-        }
-      }
-    }, 20_000);
-    this.pingTimer.unref?.();
     return this.info;
   }
 
@@ -413,7 +403,7 @@ export class RemoteServer {
     if (!this.running) return;
     this.running = false;
     this.detach();
-    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.stopHeartbeat();
     for (const res of this.clients.keys()) {
       try {
         res.end();
@@ -952,9 +942,16 @@ export class RemoteServer {
     return { clients: Array.from(this.clients.values(), (client) => client.name), clientLimit: MAX_CLIENTS };
   }
 
+  // Follow open streams, not the bridge: a session handoff keeps them alive.
+  private stopHeartbeat(): void {
+    clearInterval(this.pingTimer);
+    this.pingTimer = undefined;
+  }
+
   private removeClient(res: ServerResponse): void {
     if (!this.clients.delete(res)) return;
     if (!this.clients.size) {
+      this.stopHeartbeat();
       this.stopWatching();
       return this.clearPreviews();
     }
@@ -984,6 +981,9 @@ export class RemoteServer {
       this.clients.delete(res);
       throw err;
     }
+    this.pingTimer ??= setInterval(() => {
+      for (const client of this.clients.keys()) safe(() => client.write(": ping\n\n"));
+    }, 20_000).unref();
     this.forward({ type: "clients", ...this.clientInfo() }, res);
     this.startWatching();
   }

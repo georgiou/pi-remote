@@ -724,12 +724,16 @@ async function main() {
   assert.equal(probe.status, 200);
   assert.equal(probe.body, "");
   checkHeaders(probe.headers);
+  const heartbeat = () => server["pingTimer"];
+  assert.equal(heartbeat(), undefined, "no idle heartbeat for snapshots or HEAD probes");
 
   // SSE: hello frame carries snapshot
   const streamRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
   assert.equal(streamRes.status, 200);
   assert.match(streamRes.headers.get("content-type")!, /text\/event-stream/);
   checkHeaders(streamRes.headers, true);
+  const timer = heartbeat();
+  assert(timer && !timer.hasRef(), "first viewer starts one non-blocking heartbeat");
   const { next, cancel } = sseFrames(streamRes);
   const hello = await next();
   assert.equal(hello.event, "hello");
@@ -756,10 +760,12 @@ async function main() {
   const joined = await second.next();
   assert.equal(joined.event, "hello");
   assert.deepEqual(joined.data.clients, names);
+  assert.equal(heartbeat(), timer, "viewers share one heartbeat");
   assert.deepEqual((await next()).data, { type: "clients", clients: names, clientLimit: 5 });
   assert.deepEqual((await req(base, "/api/state", { token: T })).body.clients, names);
   await second.cancel();
   assert.deepEqual((await next()).data, { type: "clients", clients: [null], clientLimit: 5 });
+  assert.equal(heartbeat(), timer, "still one viewer");
 
   // Regression (write-after-end crash): a stalled SSE client that gets
   // slow-dropped must not leave an ended response in the client set. On
@@ -780,6 +786,7 @@ async function main() {
         true,
         "detached stream closed server-side",
       );
+      assert.equal(heartbeat(), undefined, "last viewer stops heartbeat");
 
       // Raw SSE client that stops reading once connected (stalled client).
       const sock = net.connect(info.port, "127.0.0.1");
@@ -802,6 +809,7 @@ async function main() {
         server.forward(big);
       }
       assert.equal((server as any).clients.size, 0, "stalled client dropped by slow-client guard");
+      assert.equal(heartbeat(), undefined, "slow-client eviction stops heartbeat too");
 
       // The event that used to kill pi: forwarded while the ended response
       // was (pre-fix) still registered.
@@ -1045,10 +1053,15 @@ async function main() {
   assert.equal((await req(base, "/api/abort", { method: "POST", token: T })).status, 409);
 
   // rebind (session replacement)
+  const handoffStream = sseFrames(await fetch(`${base}/api/stream?t=${T}`));
+  assert.equal((await handoffStream.next()).event, "hello");
+  const handoffTimer = heartbeat();
+  assert(handoffTimer && handoffTimer !== timer, "a new viewer restarts the heartbeat");
   const { bridge: bridge2, calls: calls2, setIdle: setIdle2 } = makeBridge();
   let disposed = 0;
   bridge.dispose = () => disposed++;
   server.detach();
+  assert.equal(heartbeat(), handoffTimer, "streams survive a detached bridge");
   assert.equal(disposed, 1);
   assert.equal((await req(base, "/api/state", { token: T })).status, 503);
   assert.equal((await req(base, "/api/stream", { token: T })).status, 503);
@@ -1103,6 +1116,8 @@ async function main() {
   assert.equal(stopRes.status, 200);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(server.isRunning, false, "server stopped via /api/stop");
+  assert.equal(heartbeat(), undefined, "server shutdown stops the heartbeat with a viewer attached");
+  await handoffStream.cancel();
 
   await checkHtmlCache(tmp);
 

@@ -109,7 +109,7 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
 
 ### 5.2 SSE events
 
-`GET /api/stream` starts with `retry: 2000` and `event: hello` containing the snapshot. Subsequent `event: msg` frames contain one JSON object with `type` and the fields below. `: ping` comments keep streams alive every 20 seconds.
+`GET /api/stream` starts with `retry: 2000` and `event: hello` containing the snapshot. Subsequent `event: msg` frames contain one JSON object with `type` and the fields below. One timer per watched agent sends `: ping` comments every 20 seconds. Start it on the first stream, keep it across session handoffs and cancel it on the last disconnect or server stop. `HEAD` probes and dashboard summaries never start it.
 
 | `type` | Fields | Source |
 |---|---|---|
