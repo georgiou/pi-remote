@@ -1,7 +1,7 @@
 /** Optional pi-remote hub. Only agents initiate connections. The hub never
  * dials a host, port or socket supplied by an agent or a browser. */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, watch, type FSWatcher } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, watch, type FSWatcher, type WatchListener } from "node:fs";
 import * as http from "node:http";
 import * as h2 from "node:http2";
 import { basename, dirname, join } from "node:path";
@@ -96,7 +96,7 @@ export async function localPair(path: string): Promise<string> {
 export class HubLink {
   // Bump only for changes that need a new server/link on /reload. Ordinary
   // reloads retain the live connection, browser route and in-flight requests.
-  static readonly revision = 1;
+  static readonly revision = 2; // Replace links that can sleep through a hub restart.
   readonly revision = HubLink.revision;
 
   static resume(previous: HubLink): HubLink {
@@ -205,6 +205,13 @@ export class HubLink {
     }
   }
 
+  protected watchDirectory(dir: string, fallback: () => void, changed: WatchListener<string>): FSWatcher {
+    const watcher = watch(dir, { persistent: false }, changed);
+    watcher.on("error", fallback);
+    watcher.on("close", fallback);
+    return watcher;
+  }
+
   // One wait at a time. Watch the directory, not the socket inode which is
   // replaced on restart. A watch is only a hint: connect revalidates the path.
   private schedule(connect: () => Promise<void>): void {
@@ -248,24 +255,21 @@ export class HubLink {
       wait(150 + Math.floor(Math.random() * 350));
     };
     try {
-      hubPresent(this.path); // Reject unsafe directories before registering.
+      const present = hubPresent(this.path); // Reject unsafe directories before registering.
       const dir = dirname(this.path);
       // A watch follows an inode, not a pathname. Catch replacement of the
       // directory itself even on platforms where the child watch stays open.
-      parent = watch(dirname(dir), { persistent: false }, (event, file) => {
+      parent = this.watchDirectory(dirname(dir), fallback, (event, file) => {
         if (event === "rename" && (!file || file === basename(dir))) wake();
       });
-      parent.on("error", fallback);
-      parent.on("close", fallback);
-      watcher = watch(dir, { persistent: false }, (event, file) => {
+      watcher = this.watchDirectory(dir, fallback, (event, file) => {
         if (!watcher) return;
         if (event === "rename" && file === basename(dir)) return wake();
         if (!file || file === basename(this.path) || file === "join.sock") wake();
       });
-      watcher.on("error", fallback);
-      watcher.on("close", fallback);
-      // Check again after subscribing to close the watch-registration race.
-      if (!hubPresent(this.path)) return wait(300_000);
+      // Wake if the socket appeared while subscribing. A watch can miss a
+      // fast replacement, so use the same backoff even if it's still absent.
+      if (hubPresent(this.path) && !present) return wake();
       backoff(300_000);
     } catch {
       unwatch();

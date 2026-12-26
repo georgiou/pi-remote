@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Agents now retry after about a second even if they miss the notification that the hub socket was replaced. Previously they could wait five minutes and lose their dashboard URL during a planned restart.
+- **Upgrading a running hub:** Run `/reload` in each agent before `/web hub restart`. This one-time link upgrade keeps pairings but changes session URLs. Select the sessions again on the dashboard.
+
 ## [0.8.0] - 2026-12-26
 
 - **Breaking:** Hubs now listen only on loopback. The `tailscale` bind was removed in both modes. If you used it, stop the old listener before updating, remove the retired setting and use [Tailscale Serve](https://github.com/georgiou/pi-remote/blob/main/docs/UPGRADING.md#migrate-from-direct-tailscale-binding) for private remote access.

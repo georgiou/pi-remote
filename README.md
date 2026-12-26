@@ -85,7 +85,7 @@ A pencil **✎** beside a session marks an unsent draft in this tab. Switching w
 ### Disconnect or stop
 
 - `/web stop` or quitting pi disconnects **only that agent**. In the browser, choose **⋯ → Disconnect**.
-- `/web hub stop` shuts down the **entire background hub**. Running local agents, including the launching agent, keep retrying. Use `/web stop` on any agent that should stay disconnected.
+- `/web hub stop` shuts down the **entire background hub**. Running local agents, including the launching agent, watch for its return and retry at increasing intervals even if they miss the notification. Use `/web stop` on any agent that should stay disconnected.
 - Management commands such as `/web hub restart` and `/web hub stop` still require the management key. If you haven't signed in, they prompt for it.
 
 If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separate terminal. That pi session isn't shared. Use `/web status`, `/web pair` and `/web stop` there. Unlike a background hub, it stops when you quit that terminal's pi process.
@@ -236,7 +236,7 @@ pi update git:github.com/georgiou/pi-remote
 | Mode | In the pi terminal |
 |---|---|
 | Standalone | `/web stop`, `/reload`, `/web standalone` |
-| Background hub | `/reload`, then `/web hub restart` in the managing terminal. Run `/reload` in the other agents. |
+| Background hub | Run `/reload` in each agent and the managing terminal, then `/web hub restart` in the managing terminal. |
 | Dedicated hub | `/web stop`, then relaunch `pi --web-hub-server` and reconnect the agents. |
 
 A background restart keeps the login, management key and pairings in memory. Refresh the browser for UI updates. If a session URL changes, select it again on the dashboard.

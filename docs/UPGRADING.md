@@ -13,6 +13,8 @@ v0.8.0 removes the `tailscale` bind for both standalone servers and hubs. Keep p
 
 ## Upgrading a running hub
 
+**Upgrading from v0.7.0 or v0.8.0:** Run `/reload` in each agent before restarting the background hub. Each agent reconnects with its existing pairing key and a new session URL. Select the sessions again on the dashboard. Subsequent compatible reloads keep the new URLs.
+
 As of v0.8.0, `/web hub status` no longer prompts for management access. Use `/web hub login` in another trusted terminal to enter your saved management key. Until you also update the running hub (`/web hub restart` in a managing terminal), a connected non-manager may see only the socket and connection state instead of addresses and an agent count.
 
 **New hubs default to local pairing as of v0.7.0.** Any process with access to `remote/join.sock` can register an agent. If that's not appropriate, [configure manual pairing](../README.md#require-manual-pairing) before a cold start. Browser and management authentication are separate and still required.

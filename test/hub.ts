@@ -79,6 +79,40 @@ async function until(check: () => Promise<boolean>, max = 1500) {
   }
 }
 
+// A working watcher can silently miss the unlink/recreate pair during handoff.
+// Keep real watches but omit their change callbacks, not their error handlers.
+async function missedSocketWake() {
+  class QuietLink extends HubLink {
+    watches = 0;
+    protected override watchDirectory(dir: string, fallback: () => void) {
+      const watcher = super.watchDirectory(dir, fallback, () => {});
+      if (dir === join(agentDir, "remote")) this.watches++;
+      return watcher;
+    }
+  }
+  const hub = new HubServer(socket, { bind: "127.0.0.1", port, pairing: "manual" });
+  const link = new QuietLink(socket, hub.pair());
+  try {
+    await hub.start();
+    await link.start((_req, res) => res.end(JSON.stringify({ link: link.linkId })));
+    await until(async () => hub.info.agents === 1);
+    const { routes } = await hub.handoff();
+    assert.equal(routes.length, 1);
+    await hub.stop();
+    // Keep the socket absent through the first timed retry, then restore it silently.
+    await until(async () => link.watches >= 2, 3000);
+    assert(!link.connected && !hubPresent(socket));
+    hub.restoreRoutes(routes);
+    await hub.start();
+    await until(async () => hub.manualPairs()[0]?.agent === routes[0].id, 5000);
+    assert(link.connected, "the same link reclaimed its original route without a watch event");
+  } finally {
+    link.stop();
+    await hub.stop();
+  }
+  console.log("ok — missed socket notifications do not strand an agent during restart");
+}
+
 // Read the raw reply to check what the hub actually sends, not just what the terminal prints.
 async function statusIsolation() {
   const hub = new HubServer(socket, { bind: "127.0.0.1", port }, [], randomBytes(32).toString("base64url"));
@@ -519,8 +553,7 @@ async function background() {
       assert.match(await other.run("hub stop"), /background hub stopped/);
       await until(async () => !existsSync(socket) && !existsSync(joinSocket));
       await second.run("stop");
-      // Let any pending unlink notification drain. The hub is absent, so
-      // recovery now depends on a directory event, not the five-minute timer.
+      // Let pending unlink notifications drain before replacing the watched directory.
       await sleep(700);
       assert(!existsSync(socket) && !existsSync(joinSocket));
       renameSync(join(agentDir, "remote"), join(agentDir, "old-remote"));
@@ -803,6 +836,7 @@ async function run() {
     assert.equal((await get("/api/sessions", fixedAuth)).status, 401);
     assert.equal((await get("/api/sessions", { authorization: `Bearer ${privateKey}` })).status, 200);
     await hub.quit();
+    await missedSocketWake();
     await background();
     await statusIsolation();
     await capacityAndReload();
