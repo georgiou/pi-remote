@@ -10,7 +10,7 @@ These are candidates, not release commitments.
 - **Extension compatibility:** Investigate documented visualization formats. Render supported data with safe browser primitives, without executing extension markup or requiring a pi-remote API.
 - **Images:** Investigate explicit opt-in upload and display with size limits and a privacy review. Keep image stripping as the default.
 - **Verification:** Exercise worker replacement after a real Homebrew Node upgrade and check the mobile UI on a real device.
-- **Distribution:** Prepare gallery screenshots and complete the first trusted npm release.
+- **Distribution:** Prepare screenshots for the pi package gallery.
 
 ## Out of scope
 

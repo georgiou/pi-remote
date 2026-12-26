@@ -37,4 +37,11 @@ The old `make install` target copied files without registering a package. `pi re
 
 For a manual copy, stop the old listener and any background hub. Move `~/.pi/agent/extensions/pi-remote/` outside the `extensions` directory so pi won't load both copies. Keep `~/.pi/agent/extensions/pi-remote.json` in place. Then follow [Install](../README.md#install).
 
-To pin a release instead of tracking the default branch, append a published tag to the Git source. For example, once `v0.8.1` is tagged, use `pi install git:github.com/georgiou/pi-remote@v0.8.1`. A pinned installation won't advance to newer releases on `pi update`.
+## Pin a release
+
+To stay on a specific release, choose one source and include the version when installing. For example:
+
+- npm: `pi install npm:@georgiou/pi-remote@0.8.1`
+- Git: `pi install git:github.com/georgiou/pi-remote@v0.8.1`
+
+A pinned installation won't advance to newer releases when you update packages.

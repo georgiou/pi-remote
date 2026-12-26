@@ -6,15 +6,17 @@ Use **standalone** for one session or a **hub** for several pi processes on the 
 
 ## Install
 
-Run this in a shell in the environment where you use pi:
+For the latest stable release, install [**@georgiou/pi-remote** from npm](https://www.npmjs.com/package/@georgiou/pi-remote) in the shell where you use pi:
 
 ```sh
-pi install git:github.com/georgiou/pi-remote
+pi install npm:@georgiou/pi-remote
 ```
 
 Restart pi or run `/reload` in an existing session. Use `pi list` in your shell to confirm the installation. No build step, separate hub package or service is needed.
 
-The Git install tracks the default branch. To track stable releases instead, use `pi install npm:@georgiou/pi-remote` once npm's `latest` points to `0.8.1` or a later stable version. Install only one source. The unscoped `pi-remote` on npm is a different project.
+**For development**, use `pi install git:github.com/georgiou/pi-remote` instead. This tracks `main` and can include unreleased changes. You can also [pin a specific release](docs/UPGRADING.md#pin-a-release).
+
+Install only one source. The unscoped `pi-remote` on npm is a different project.
 
 Requires pi 1.10.0 or newer in the 1.x series. The hub uses Unix sockets and requires Node.js 22.19+.
 
@@ -225,11 +227,15 @@ Use the generator above for each management and pairing key. Never share the man
 
 ## Update or uninstall
 
-If you used `bind: "tailscale"` or are updating an older hub, [check the upgrade guide](docs/UPGRADING.md) **before updating**. Use the source shown by `pi list` for both updates and removal. For npm installs, replace `git:github.com/georgiou/pi-remote` with `npm:@georgiou/pi-remote` in the commands below.
+If you used `bind: "tailscale"` or are updating an older hub, [check the upgrade guide](docs/UPGRADING.md) **before updating**.
+
+To update to the latest stable release:
 
 ```sh
-pi update git:github.com/georgiou/pi-remote
+pi update npm:@georgiou/pi-remote
 ```
+
+Use `pi list` to check which source you installed. For Git installs, use `git:github.com/georgiou/pi-remote` instead of `npm:@georgiou/pi-remote` for both updates and removal.
 
 ### Restart after updating
 
@@ -243,4 +249,4 @@ A background restart keeps the login, management key and pairings in memory. Ref
 
 ### Uninstall
 
-Stop any background hub with `/web hub stop`, then run `pi remove git:github.com/georgiou/pi-remote` in a shell. Restart pi or run `/reload`.
+Stop any background hub with `/web hub stop`, then run `pi remove npm:@georgiou/pi-remote` in a shell. Restart pi or run `/reload`.
