@@ -41,7 +41,7 @@ For a manual copy, stop the old listener and any background hub. Move `~/.pi/age
 
 To stay on a specific release, choose one source and include the version when installing. For example:
 
-- npm: `pi install npm:@georgiou/pi-remote@0.8.1`
-- Git: `pi install git:github.com/georgiou/pi-remote@v0.8.1`
+- npm: `pi install npm:@georgiou/pi-remote@0.8.2`
+- Git: `pi install git:github.com/georgiou/pi-remote@v0.8.2`
 
 A pinned installation won't advance to newer releases when you update packages.

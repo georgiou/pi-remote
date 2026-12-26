@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-26
+
+- **Documentation only.** The README now recommends `pi install npm:@georgiou/pi-remote` for stable releases and Git for development. The upgrade guide shows how to pin either source. Existing installations need no changes.
+
 ## [0.8.1] - 2026-12-26
 
 - Agents now retry after about a second even if they miss the notification that the hub socket was replaced. Previously they could wait five minutes and lose their dashboard URL during a planned restart.
