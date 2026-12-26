@@ -4,7 +4,8 @@ import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { connect } from "node:tls";
 import { CONTROL_PROTOCOL, hubPresent, newKey, transport, type HubAction } from "./hub.ts";
-import type { RemoteServer, HubOptions } from "./server.ts";
+import type { HubOptions } from "./config.ts";
+import type { RemoteServer } from "./server.ts";
 
 // Recheck on every launch: a package manager can replace node while pi is
 // running. Resolve in the parent so the worker still gets a clean environment.

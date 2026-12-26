@@ -29,7 +29,8 @@ In hub mode only the hub listens on TCP. Each agent initiates a private connecti
 | File | Responsibility |
 |---|---|
 | `extensions/pi-remote.ts` | Register flags and `/web`, resolve startup mode, attach the current session, coordinate replacements. |
-| `extensions/server.ts` | Configuration, standalone HTTP, authenticated operations shared with paired agents, history, snapshots and streams. |
+| `extensions/config.ts` | Parse settings, validate effective options and resolve precedence and sources for both startup and `/web config`. No pi runtime imports. |
+| `extensions/server.ts` | Standalone HTTP, authenticated operations for paired agents, history, snapshots and streams. |
 | `extensions/transcript.ts` | Project messages, tool inputs and displayed custom entries onto the browser schema. |
 | `extensions/subagents.ts` | Read-only integration with pi-subagents through its existing event-bus API. |
 | `extensions/hub.ts` | Dashboard HTTP server, agent links, pairing, management authentication and reconnects. |

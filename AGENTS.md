@@ -16,7 +16,8 @@ Read [docs/DESIGN.md](docs/DESIGN.md) and [docs/PLAN.md](docs/PLAN.md) before ma
 | Path | Responsibility |
 |---|---|
 | `extensions/pi-remote.ts` | `/web`, launch flags, lifecycle, session handoff and event bridge |
-| `extensions/server.ts` | Configuration, HTTP, SSE, snapshots and session actions |
+| `extensions/config.ts` | Defaults, file parsing, validation, precedence and setting sources |
+| `extensions/server.ts` | HTTP, SSE, snapshots and session actions |
 | `extensions/hub.ts` | Dashboard, private Unix links, pairing and routing |
 | `extensions/background.ts`, `extensions/hub-worker.ts` | Launcher, management, detached worker and restart handoff |
 | `extensions/transcript.ts`, `extensions/subagents.ts` | Display projection and optional read-only fleet monitor |

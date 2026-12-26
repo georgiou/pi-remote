@@ -28,7 +28,7 @@ import type { HubLink } from "./hub.ts";
 import { customEntry, sanitizeMessage } from "./transcript.ts";
 import { watchSubagents, type Fleet } from "./subagents.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { isIP } from "node:net";
+import { DEFAULT_BINDS, DEFAULT_PORT, normalizePort, resolveBind, type ServerOptions } from "./config.ts";
 import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import type { ContextUsage, ExtensionAPI, ExtensionContext, ScopedModel } from "@earendil-works/pi-coding-agent";
@@ -64,19 +64,6 @@ export interface Bridge {
   dispose?: () => void;
 }
 
-export interface ServerOptions {
-  /** Port to listen on (default 4173). On EADDRINUSE tries port+1 .. port+10 (all bound addresses together). */
-  port?: number;
-  /** IPv4 or IPv6 literal. Defaults to both loopbacks; hubs only accept loopback. */
-  bind?: string;
-  /** Fixed token (min 8 chars). A random one is generated per start if omitted. */
-  token?: string;
-}
-
-export interface HubOptions extends ServerOptions {
-  pairing?: "manual" | "local";
-}
-
 export interface ServerInfo {
   port: number;
   /** Every address the server listens on. */
@@ -89,114 +76,6 @@ export interface ServerInfo {
 /** Wrap an IPv6 literal in brackets for URL hosts; other hosts pass through. */
 export function urlHost(addr: string): string {
   return addr.includes(":") ? `[${addr}]` : addr;
-}
-
-export const DEFAULT_BINDS = ["127.0.0.1", "::1"] as const;
-export const DEFAULT_PORT = 4173;
-
-/** Validate the effective setting after CLI overrides, before replacing a listener. */
-export function resolveBind(bind: string | undefined, mode: "standalone" | "hub"): string | undefined {
-  if (bind === undefined || bind === "127.0.0.1" || bind === "::1") return bind;
-  if (bind === "tailscale") {
-    throw new Error('The "tailscale" bind was removed. Use 127.0.0.1 with Tailscale Serve on the host.');
-  }
-  if (mode === "hub") throw new Error("hub bind must be loopback (127.0.0.1 or ::1)");
-  if (!isIP(bind)) throw new Error("bind must be an IPv4 or IPv6 address");
-  return bind;
-}
-
-/** Coerce a configured/supplied port to a valid positive int port, or undefined. */
-export function normalizePort(p: unknown): number | undefined {
-  const n = typeof p === "string" ? Number(p) : p;
-  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 65535 ? n : undefined;
-}
-
-/** pi-remote config (all keys optional; see docs for paths). */
-export interface RemoteConfig {
-  port?: number;
-  bind?: string;
-  token?: string;
-  hub?: HubOptions & { autoStart?: "ask" | "always" | "never" };
-}
-
-/** Result of reading one config file. */
-export interface ConfigFileRead {
-  /** Parsed values ({} when missing or unparseable). */
-  value: Partial<RemoteConfig>;
-  /** True when the file did not exist. */
-  missing: boolean;
-  /** Read/parse error. Only an absent file should select hub defaults. */
-  error?: string;
-  /** A bad hub section must not discard valid standalone settings. */
-  hubError?: string;
-}
-
-/** Read a single config file. Missing → {value:{},missing:true}; bad JSON → warn + ignore. */
-export function readConfigFile(p: string): ConfigFileRead {
-  let raw: string;
-  try {
-    raw = readFileSync(p, "utf8");
-  } catch (err: any) {
-    if (err.code === "ENOENT") return { value: {}, missing: true };
-    return { value: {}, missing: false, error: "cannot read config file" };
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-    const value: RemoteConfig = {};
-    const port = normalizePort(parsed.port);
-    if (port !== undefined) value.port = port;
-    if (typeof parsed.bind === "string" && parsed.bind) value.bind = parsed.bind;
-    if (typeof parsed.token === "string" && parsed.token.length >= 8) value.token = parsed.token;
-    // Reject invalid hub settings without discarding valid standalone settings.
-    const hub = parsed.hub;
-    if (hub !== undefined) {
-      if (!hub || typeof hub !== "object" || Array.isArray(hub)) {
-        return { value, missing: false, hubError: "hub must be an object" };
-      }
-      if (hub.pairing !== undefined && hub.pairing !== "manual" && hub.pairing !== "local") {
-        return { value, missing: false, hubError: "hub.pairing must be manual or local" };
-      }
-      if (hub.autoStart !== undefined && !["ask", "always", "never"].includes(hub.autoStart)) {
-        return { value, missing: false, hubError: "hub.autoStart must be ask, always or never" };
-      }
-      if (hub.bind !== undefined && typeof hub.bind !== "string") {
-        return { value, missing: false, hubError: "hub.bind must be a string" };
-      }
-      const hubPort = normalizePort(hub.port);
-      if (hub.port !== undefined && hubPort === undefined) {
-        return { value, missing: false, hubError: "hub.port must be an integer from 1 to 65535" };
-      }
-      if (hub.token !== undefined && typeof hub.token !== "string") {
-        return { value, missing: false, hubError: "hub.token must be a string" };
-      }
-      value.hub = {};
-      if (hub.autoStart !== undefined) value.hub.autoStart = hub.autoStart;
-      if (hub.pairing !== undefined) value.hub.pairing = hub.pairing;
-      if (hub.bind !== undefined) value.hub.bind = hub.bind;
-      if (hubPort !== undefined) value.hub.port = hubPort;
-      if (hub.token !== undefined) value.hub.token = hub.token;
-    }
-    return { value, missing: false };
-  } catch {
-    // JSON.parse errors can include snippets of the secret token.
-    console.error(`[pi-remote] invalid config: ${p}`);
-    return { value: {}, missing: false, error: "expected a JSON object" };
-  }
-}
-
-/**
- * Read and merge pi-remote config files.
- *
- * `paths.global` and `paths.project` are plain file paths; the caller decides
- * which exist and whether the project one is trusted. Pi can auto-trust a
- * directory with only this file, so only the port may come from a project.
- */
-export function loadConfig(paths: { global?: string; project?: string }): RemoteConfig {
-  const read = (p?: string): Partial<RemoteConfig> => (p ? readConfigFile(p).value : {});
-  const global = read(paths.global);
-  const port = read(paths.project).port;
-  return port === undefined ? global : { ...global, port };
 }
 
 /** Run fn, returning undefined on any error instead of throwing. */

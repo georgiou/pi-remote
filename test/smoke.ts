@@ -12,7 +12,8 @@ import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { DEFAULT_PORT, RemoteServer, loadConfig, normalizePort, readConfigFile, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
+import { DEFAULT_PORT, hubSettings, normalizePort, readConfigFile, readHubConfig, standaloneSettings } from "../extensions/config.ts";
+import { RemoteServer, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
 
@@ -622,34 +623,42 @@ async function main() {
   const globalCfg = join(tmp, "global.json");
   const projectCfg = join(tmp, "project.json");
   writeFileSync(globalCfg, JSON.stringify({ port: 4173, bind: "127.0.0.1", token: "globaltoken1" }));
-  // no project file → global values
-  assert.deepEqual(loadConfig({ global: globalCfg }), { port: 4173, bind: "127.0.0.1", token: "globaltoken1" });
+  const global = readConfigFile(globalCfg).value;
+  const project = () => readConfigFile(projectCfg).value;
+  assert.deepEqual(standaloneSettings(global, undefined, {}).options, global);
   writeFileSync(projectCfg, JSON.stringify({ port: 45990, bind: "0.0.0.0", token: "projecttoken" }));
-  assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
-    port: 45990, bind: "127.0.0.1", token: "globaltoken1",
+  assert.deepEqual(standaloneSettings(global, project(), {}), {
+    options: { port: 45990, bind: "127.0.0.1", token: "globaltoken1" }, portSource: "project", bindSource: "global",
   });
-  assert.deepEqual(loadConfig({ project: projectCfg }), { port: 45990 });
+  assert.deepEqual(standaloneSettings({}, project(), {}).options, { port: 45990, bind: undefined, token: undefined });
+  const flags = { port: 4444, bind: "::1" };
+  assert.deepEqual(standaloneSettings(global, project(), flags), {
+    options: { ...flags, token: global.token }, portSource: "flag", bindSource: "flag",
+  });
+  assert.equal(standaloneSettings(global, project(), flags, "127.0.0.1").options.bind, "127.0.0.1");
   writeFileSync(projectCfg, JSON.stringify({ port: 99999 }));
-  assert.equal(loadConfig({ global: globalCfg, project: projectCfg }).port, 4173);
-  // malformed project file → warned, ignored, global survives
+  assert.equal(standaloneSettings(global, project(), {}).portSource, "global");
   writeFileSync(projectCfg, "{ not json");
-  assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
-    port: 4173, bind: "127.0.0.1", token: "globaltoken1",
+  assert.deepEqual(standaloneSettings(global, project(), {}).options, global);
+  assert.deepEqual(standaloneSettings({}, undefined, {}), {
+    options: { port: DEFAULT_PORT, bind: undefined, token: undefined }, portSource: "default", bindSource: "default",
   });
-  // no files at all → empty
-  assert.deepEqual(loadConfig({}), {});
-  assert.deepEqual(loadConfig({ global: join(tmp, "missing.json") }), {});
 
   // Hub settings are global only, and do not override the standalone token.
   writeFileSync(globalCfg, JSON.stringify({ port: 4444, token: "standalone", hub: { bind: "::1", port: "4666", token: "hub-token", autoStart: "never" } }));
   writeFileSync(projectCfg, JSON.stringify({ port: 4555, hub: { bind: "127.0.0.1", port: 4777, token: "ignored-token", autoStart: "always" } }));
-  assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
-    port: 4555, token: "standalone", hub: { bind: "::1", port: 4666, token: "hub-token", autoStart: "never" },
+  const config = readHubConfig(globalCfg).value;
+  assert.deepEqual(standaloneSettings(config, project(), {}).options, { port: 4555, bind: undefined, token: "standalone" });
+  assert.deepEqual(hubSettings(config, {}).options, { bind: "::1", port: 4666, token: "hub-token", pairing: "local" });
+  assert.deepEqual(hubSettings(config, { bind: "127.0.0.1" }, "from-env"), {
+    options: { bind: "127.0.0.1", port: 4666, token: "from-env", pairing: "local" },
+    portSource: "global", bindSource: "flag", tokenSource: "environment",
   });
-  assert.deepEqual(loadConfig({ project: projectCfg }), { port: 4555 });
+  assert.deepEqual(hubSettings(global, {}).options, { bind: undefined, port: DEFAULT_PORT, token: undefined, pairing: "local" });
+  assert.throws(() => hubSettings(config, {}, ""), /hub\.token/);
   writeFileSync(globalCfg, JSON.stringify({ port: 4444, hub: null }));
-  assert.deepEqual(loadConfig({ global: globalCfg }), { port: 4444 });
-  assert.match(readConfigFile(globalCfg).hubError!, /hub must be an object/);
+  assert.deepEqual(readConfigFile(globalCfg).value, { port: 4444 });
+  assert.throws(() => readHubConfig(globalCfg), /hub must be an object/);
 
   // --- unit: readConfigFile (missing / valid / malformed)
   const missing = readConfigFile(join(tmp, "nope.json"));

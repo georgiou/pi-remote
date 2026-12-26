@@ -7,7 +7,8 @@ import * as h2 from "node:http2";
 import { basename, dirname, join } from "node:path";
 import * as net from "node:net";
 import * as tls from "node:tls";
-import { DEFAULT_BINDS, DEFAULT_PORT, loadHtml, readBody, readConfigFile, resolveBind, urlHost, type HubOptions } from "./server.ts";
+import { DEFAULT_BINDS, DEFAULT_PAIRING, DEFAULT_PORT, readConfigFile, resolveBind, resolveHubToken, type HubOptions } from "./config.ts";
+import { loadHtml, readBody, urlHost } from "./server.ts";
 
 // Bind only a private filesystem socket, never an abstract socket or a TCP
 // fallback. Node can silently truncate long Unix socket paths on some systems.
@@ -55,7 +56,6 @@ function identity(key: string): string {
   return createHash("sha256").update(key).digest("hex");
 }
 
-export const DEFAULT_PAIRING = "local";
 const capacityError = "pairing limit reached (64); disconnect a local agent or stop/start to clear manual pairings";
 const joinPath = (path: string) => join(dirname(path), "join.sock");
 export const offersLocalPairing = (path: string) => hubPresent(joinPath(path));
@@ -315,15 +315,6 @@ function fail(res: http.ServerResponse, status: number): void {
   if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) res.destroy();
   else res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: http.STATUS_CODES[status] }));
-}
-
-// A fixed key must work as both a Basic password and a Bearer credential.
-// Never echo a rejected credential, or treat a blank setting as opt-out.
-export function resolveHubToken(token?: string): string | undefined {
-  if (token !== undefined && (typeof token !== "string" || !/^[!-~]{8,256}$/.test(token))) {
-    throw new Error("hub.token must contain 8–256 printable ASCII characters without spaces");
-  }
-  return token;
 }
 
 export class HubServer {

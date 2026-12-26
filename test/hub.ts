@@ -177,8 +177,15 @@ async function background() {
     for (const invalid of ["hub revoke", "hub revoke bad-id", "hub status extra", "hub pair a b"]) {
       assert.equal(await owner.run(invalid), hubHelp);
     }
-    assert.match(await owner.run("config"), /hub\.autoStart: ask\s+\[default\]/);
-    assert.match(await owner.run("config"), /hub\.pairing: local\s+\[default\]/);
+    const standalone = await owner.run("config");
+    assert.match(standalone, /hub\.autoStart: ask\s+\[default\]/);
+    assert.match(standalone, /hub\.pairing: local\s+\[default\]/);
+    assert(standalone.includes(`${port + 2}  [project]`) && !standalone.includes(standaloneToken));
+    owner.ctx.isProjectTrusted = () => false;
+    const untrusted = await owner.run("config");
+    assert.match(untrusted, /port:\s+4173\s+\[default\]/);
+    assert.match(untrusted, /skipped \(project not trusted\)/);
+    owner.ctx.isProjectTrusted = () => true;
     await owner.start(); // --web, Esc
     assert.match(owner.notes.at(-1)!, /cancelled/);
     assert.deepEqual(owner.prompts[0], ["Start a background hub and connect", "Start standalone", "Cancel"]);

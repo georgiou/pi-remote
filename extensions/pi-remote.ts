@@ -6,16 +6,17 @@
  */
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { DEFAULT_PAIRING, HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, resolveHubToken, type HubAction } from "./hub.ts";
+import { HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, type HubAction } from "./hub.ts";
 import { launchHub, manageHub, ManagementAuthError } from "./background.ts";
 import { sanitizeMessage, toolArguments } from "./transcript.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  DEFAULT_BINDS, DEFAULT_PORT, RemoteServer, loadConfig, normalizePort, readConfigFile, resolveBind,
-  safe, urlHost, type Bridge, type HubOptions, type ServerOptions,
-} from "./server.ts";
+  DEFAULT_AUTO_START, DEFAULT_BINDS, DEFAULT_PAIRING, DEFAULT_PORT, hubSettings, normalizePort,
+  readConfigFile, readHubConfig, standaloneSettings, type AutoStart, type ConfigFileRead, type HubOptions,
+} from "./config.ts";
+import { RemoteServer, safe, urlHost, type Bridge } from "./server.ts";
 
 const globalConfigPath = () => join(getAgentDir(), "extensions", "pi-remote.json");
 
@@ -93,48 +94,27 @@ export default function (pi: ExtensionAPI) {
     default: false,
   });
   // Leave these unset so bare --web respects config before server defaults.
-  pi.registerFlag("web-port", { description: "pi-remote: port (default 4173)", type: "string" });
+  pi.registerFlag("web-port", { description: `pi-remote: port (default ${DEFAULT_PORT})`, type: "string" });
   pi.registerFlag("web-bind", {
     description: "pi-remote: IPv4 or IPv6 bind address (default: both loopbacks; hub: 127.0.0.1 or ::1 only)",
     type: "string",
   });
 
-  function overrides(): ServerOptions {
+  function overrides() {
     if (pi.getFlag("web") !== true && pi.getFlag("web-hub-server") !== true) return {};
     const port = normalizePort(pi.getFlag("web-port"));
     const bind = pi.getFlag("web-bind");
     return { port, bind: typeof bind === "string" && bind ? bind : undefined };
   }
 
-  // The hub never reads a project file or inherits standalone exposure or credentials.
-  function hubConfig() {
-    const path = globalConfigPath();
-    const file = readConfigFile(path);
-    const error = file.error ?? file.hubError;
-    if (error) throw new Error(`${path}: ${error}`);
-    return file;
-  }
+  const hubConfig = () => readHubConfig(globalConfigPath());
+  const resolveHub = (file = hubConfig()) => hubSettings(file.value, overrides(), process.env.PI_REMOTE_HUB_TOKEN);
 
-  function hubSettings(file = hubConfig()) {
-    const cfg = file.value.hub;
-    const flags = overrides();
-    // A hub-only launcher can supply the key without putting it in a shared home.
-    const envToken = process.env.PI_REMOTE_HUB_TOKEN;
-    const token = resolveHubToken(envToken ?? cfg?.token);
-    if (token !== undefined && token === file.value.token) {
-      throw new Error("hub.token must differ from the standalone token");
-    }
-    return {
-      token,
-      tokenSource: envToken !== undefined ? "environment" : token ? "global" : "default",
-      bind: resolveBind(flags.bind ?? cfg?.bind, "hub"),
-      port: flags.port ?? cfg?.port ?? DEFAULT_PORT,
-      bindSource: flags.bind ? "flag" : cfg?.bind ? "global" : "default",
-      portSource: flags.port ? "flag" : cfg?.port ? "global" : "default",
-      global: `${globalConfigPath()} — ${file.missing ? "missing" : "read"}`,
-      autoStart: cfg?.autoStart,
-      pairing: cfg?.pairing,
-    };
+  function standaloneConfig(ctx: ExtensionContext, bind?: string) {
+    const paths = configPaths(ctx);
+    const global = readConfigFile(paths.global);
+    const project = paths.project ? readConfigFile(paths.project) : undefined;
+    return { paths, global, project, ...standaloneSettings(global.value, project?.value, overrides(), bind) };
   }
 
   // Only a command gets ctx.newSession/fork. Request a fresh command context
@@ -168,7 +148,7 @@ export default function (pi: ExtensionAPI) {
   const bridge = (ctx: ExtensionContext): Bridge => ({ pi, ctx, getSupportedThinkingLevels, switchSession });
 
   type Mode = "standalone" | "hub";
-  async function chooseMode(ctx: ExtensionContext, policy = "ask"): Promise<Mode | undefined> {
+  async function chooseMode(ctx: ExtensionContext, policy: AutoStart = DEFAULT_AUTO_START): Promise<Mode | undefined> {
     if (policy === "always") return "hub";
     if (policy === "never") return "standalone";
     if (!ctx.hasUI) throw new Error("no UI to choose sharing mode; set hub.autoStart or use /web standalone");
@@ -220,8 +200,7 @@ export default function (pi: ExtensionAPI) {
     if (file.value.token && process.env.PI_REMOTE_HUB_ADMIN === file.value.token) {
       throw new Error("management and standalone keys must differ");
     }
-    const { bind, port, token, pairing } = hubSettings(file);
-    return { mode, options: { bind, port, token, pairing: pairing ?? DEFAULT_PAIRING } };
+    return { mode, options: resolveHub(file).options };
   }
 
   async function start(ctx: ExtensionContext, forced?: Mode, bind?: string): Promise<void> {
@@ -229,8 +208,7 @@ export default function (pi: ExtensionAPI) {
     const pairs = process.env.PI_REMOTE_HUB_PAIRS?.split(/[,\s]+/).filter(Boolean) ?? [];
     if (pi.getFlag("web-hub-server") === true || (server && "dashboard" in server)) {
       if (forced || pi.getFlag("web") === true) throw new Error("run the hub in a dedicated pi instance without --web");
-      const { bind, port, token, pairing } = hubSettings();
-      const next = new HubServer(path, { bind, port, token, pairing }, pairs);
+      const next = new HubServer(path, resolveHub().options, pairs);
       const previous = server?.isRunning && "dashboard" in server ? server : undefined;
       await next.start(previous);
       server = next;
@@ -256,13 +234,7 @@ export default function (pi: ExtensionAPI) {
         next = new RemoteServer(bridge(ctx), {}, selected.link);
         await next.start();
       } else {
-        const cfg = loadConfig(configPaths(ctx));
-        const flags = overrides();
-        next = new RemoteServer(bridge(ctx), {
-          port: flags.port ?? cfg.port,
-          bind: bind ?? flags.bind ?? cfg.bind,
-          token: cfg.token,
-        });
+        next = new RemoteServer(bridge(ctx), standaloneConfig(ctx, bind).options);
         paused = previous?.pauseForReplacement?.(next.info.port, true) ?? false;
         await next.start();
       }
@@ -357,45 +329,46 @@ export default function (pi: ExtensionAPI) {
     note(ctx, [text, ...links].join("\n"));
   }
 
-  const policyLine = (policy?: string) => `  hub.autoStart: ${policy ?? "ask"}  [${policy ? "global" : "default"}]`;
-  const pairingLine = (value?: string) => `  hub.pairing: ${value ?? DEFAULT_PAIRING}  [${value ? "global" : "default"}]`;
+  function policyLines(file: ConfigFileRead) {
+    const error = file.error ?? file.hubError;
+    if (error) return [error];
+    const { autoStart, pairing } = file.value.hub ?? {};
+    return [
+      `  hub.autoStart: ${autoStart ?? DEFAULT_AUTO_START}  [${autoStart ? "global" : "default"}]`,
+      `  hub.pairing: ${pairing ?? DEFAULT_PAIRING}  [${pairing ? "global" : "default"}]`,
+    ];
+  }
+
   function showConfig(ctx: ExtensionContext): void {
+    const status = (file: ConfigFileRead) => file.missing ? "missing" : file.error ? `parse error: ${file.error}` : "read";
     if ((server && "dashboard" in server) || pi.getFlag("web-hub-server") === true) {
-      const cfg = hubSettings();
+      const file = hubConfig();
+      const { options, bindSource, portSource, tokenSource } = resolveHub(file);
       const active = server?.isRunning && "dashboard" in server ? server.urls.join(" ") : "not running";
       return note(ctx, [
         `pi-remote hub: ${active}`,
-        `  hub.bind: ${cfg.bind ?? DEFAULT_BINDS.join(" + ")}  [${cfg.bindSource}]`,
-        `  hub.port: ${cfg.port}  [${cfg.portSource}]`,
-        policyLine(cfg.autoStart),
-        pairingLine(cfg.pairing),
-        `  global:   ${cfg.global}`,
+        `  hub.bind: ${options.bind ?? DEFAULT_BINDS.join(" + ")}  [${bindSource}]`,
+        `  hub.port: ${options.port}  [${portSource}]`,
+        ...policyLines(file),
+        `  global:   ${globalConfigPath()} — ${status(file)}`,
         `  socket:   ${hubPath()}`,
-        `  hub.token: ${cfg.token ? "fixed" : "random per start"}  [${cfg.tokenSource}] (required; value not shown)`,
+        `  hub.token: ${options.token ? "fixed" : "random per start"}  [${tokenSource}] (required; value not shown)`,
       ].join("\n"));
     }
-    const paths = configPaths(ctx);
-    const g = readConfigFile(paths.global);
-    const lines = ["pi-remote config:", g.hubError ?? g.error ?? policyLine(g.value.hub?.autoStart)];
-    if (!g.hubError && !g.error) lines.push(pairingLine(g.value.hub?.pairing));
-    if (server?.isRunning) {
-      if (server.hub) return note(ctx, [...lines, `  agent: ${server.hub.connected ? "connected" : "reconnecting"} to ${server.hub.path}`].join("\n"));
-      lines.push(`  server:  running — ${server.info.binds.join(" + ")} :${server.info.port}`);
+    if (server?.isRunning && server.hub) {
+      return note(ctx, ["pi-remote config:", ...policyLines(readConfigFile(globalConfigPath())),
+        `  agent: ${server.hub.connected ? "connected" : "reconnecting"} to ${server.hub.path}`].join("\n"));
     }
-    const p = paths.project ? readConfigFile(paths.project) : undefined;
-    const flags = overrides();
-    const port = flags.port ?? p?.value.port ?? g.value.port ?? DEFAULT_PORT;
-    const portSource = flags.port ? "flag" : p?.value.port ? "project" : g.value.port ? "global" : "default";
-    const bind = resolveBind(flags.bind ?? g.value.bind, "standalone") ?? DEFAULT_BINDS.join(" + ");
-    const bindSource = flags.bind ? "flag" : g.value.bind ? "global" : "default";
-    const status = (file: typeof g) => file.missing ? "missing" : file.error ? `parse error: ${file.error}` : "read";
+    const { paths, global, project, options, portSource, bindSource } = standaloneConfig(ctx);
+    const lines = ["pi-remote config:", ...policyLines(global)];
+    if (server?.isRunning) lines.push(`  server:  running — ${server.info.binds.join(" + ")} :${server.info.port}`);
     lines.push(
-      `  port:    ${port}  [${portSource}]`,
-      `  bind:    ${bind}  [${bindSource}]`,
-      `  token:   ${g.value.token ? "fixed [global]" : "random per start [default]"} (value not shown)`,
+      `  port:    ${options.port}  [${portSource}]`,
+      `  bind:    ${options.bind ?? DEFAULT_BINDS.join(" + ")}  [${bindSource}]`,
+      `  token:   ${options.token ? "fixed [global]" : "random per start [default]"} (value not shown)`,
       "  files:",
-      `    global:   ${paths.global} — ${status(g)}`,
-      p ? `    project:  ${paths.project} — ${status(p)} (standalone port only; bind, token and hub ignored)`
+      `    global:   ${paths.global} — ${status(global)}`,
+      project ? `    project:  ${paths.project} — ${status(project)} (standalone port only; bind, token and hub ignored)`
         : "    project:  <cwd>/.pi/pi-remote.json — skipped (project not trusted)",
     );
     note(ctx, lines.join("\n"));
