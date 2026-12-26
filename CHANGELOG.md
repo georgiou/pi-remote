@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
-- **Breaking:** Hubs now listen only on loopback. The `tailscale` bind was removed in both modes. Stop the old listener before updating, remove the retired setting and use [Tailscale Serve](https://github.com/georgiou/pi-remote/blob/main/docs/UPGRADING.md#migrate-from-direct-tailscale-binding) for private remote access.
+## [0.8.0] - 2026-12-26
+
+- **Breaking:** Hubs now listen only on loopback. The `tailscale` bind was removed in both modes. If you used it, stop the old listener before updating, remove the retired setting and use [Tailscale Serve](https://github.com/georgiou/pi-remote/blob/main/docs/UPGRADING.md#migrate-from-direct-tailscale-binding) for private remote access.
 - `/web hub status` no longer prompts for a key. Connected agents see the addresses and agent count. Use `/web hub login` in another trusted terminal to manage the background hub without sharing that session.
-- Standalone login now works when browser storage is blocked. Both modes apply the same protections against caching and framing. Idle sessions no longer run a heartbeat timer.
+- Standalone login now works when browser storage is blocked. Both modes apply the same protections against caching and framing. Heartbeat timers run only while viewers are connected.
 - Use `pi install`, `pi update` and `pi remove` instead of the retired Make installation targets. Git installs remain build-free. The `@georgiou/pi-remote` npm package includes a compiled background worker.
 
 ## [0.7.0] - 2026-12-25

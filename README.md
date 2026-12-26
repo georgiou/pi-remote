@@ -14,7 +14,7 @@ pi install git:github.com/georgiou/pi-remote
 
 Restart pi or run `/reload` in an existing session. Use `pi list` in your shell to confirm the installation. No build step, separate hub package or service is needed.
 
-This tracks the default branch. Use it until the first stable `@georgiou/pi-remote` release. The unscoped `pi-remote` on npm is a different project.
+The Git install tracks the default branch. To track stable releases instead, use `pi install npm:@georgiou/pi-remote` once npm lists a `latest` tag. Install only one source. The unscoped `pi-remote` on npm is a different project.
 
 Requires pi 1.10.0 or newer in the 1.x series. The hub uses Unix sockets and requires Node.js 22.19+.
 
@@ -225,7 +225,7 @@ Use the generator above for each management and pairing key. Never share the man
 
 ## Update or uninstall
 
-If you used `bind: "tailscale"` or are updating an older hub, [check the upgrade guide](docs/UPGRADING.md) **before restarting**. Otherwise, update from your shell:
+If you used `bind: "tailscale"` or are updating an older hub, [check the upgrade guide](docs/UPGRADING.md) **before updating**. Use the source shown by `pi list` for both updates and removal. For npm installs, replace `git:github.com/georgiou/pi-remote` with `npm:@georgiou/pi-remote` in the commands below.
 
 ```sh
 pi update git:github.com/georgiou/pi-remote

@@ -4,7 +4,7 @@ For a routine update, follow [Update or uninstall](../README.md#update-or-uninst
 
 ## Migrate from direct Tailscale binding
 
-The `tailscale` bind supported through v0.7.0 has been removed. Keep pi-remote on loopback and use [Tailscale Serve](../README.md#tailscale-access) for remote HTTPS access.
+v0.8.0 removes the `tailscale` bind for both standalone servers and hubs. Keep pi-remote on loopback and use [Tailscale Serve](../README.md#tailscale-access) for remote HTTPS access.
 
 1. **Stop the old listener before quitting the managing terminal.** Use `/web hub stop` for a background hub or `/web stop` for standalone and dedicated listeners. `/web hub restart` would pass the retired bind to the replacement.
 2. Remove any `"tailscale"` value from `bind` and `hub.bind` in `~/.pi/agent/extensions/pi-remote.json`. Don't replace it with a wildcard. Remove `--web-bind tailscale` from launch commands.
@@ -13,7 +13,7 @@ The `tailscale` bind supported through v0.7.0 has been removed. Keep pi-remote o
 
 ## Upgrading a running hub
 
-`/web hub status` no longer prompts for management access. Use `/web hub login` in another trusted terminal to enter your saved management key. Until you also update the running hub (`/web hub restart` in a managing terminal), a connected non-manager may see only the socket and connection state instead of addresses and an agent count.
+As of v0.8.0, `/web hub status` no longer prompts for management access. Use `/web hub login` in another trusted terminal to enter your saved management key. Until you also update the running hub (`/web hub restart` in a managing terminal), a connected non-manager may see only the socket and connection state instead of addresses and an agent count.
 
 **New hubs default to local pairing as of v0.7.0.** Any process with access to `remote/join.sock` can register an agent. If that's not appropriate, [configure manual pairing](../README.md#require-manual-pairing) before a cold start. Browser and management authentication are separate and still required.
 
@@ -35,4 +35,4 @@ The old `make install` target copied files without registering a package. `pi re
 
 For a manual copy, stop the old listener and any background hub. Move `~/.pi/agent/extensions/pi-remote/` outside the `extensions` directory so pi won't load both copies. Keep `~/.pi/agent/extensions/pi-remote.json` in place. Then follow [Install](../README.md#install).
 
-To pin a specific release instead of tracking the default branch, append the tag to the Git source, for example `pi install git:github.com/georgiou/pi-remote@v0.7.0`.
+To pin a release instead of tracking the default branch, append a published tag to the Git source. For example, once `v0.8.0` is tagged, use `pi install git:github.com/georgiou/pi-remote@v0.8.0`. A pinned installation won't advance to newer releases on `pi update`.
