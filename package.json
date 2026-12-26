@@ -14,6 +14,11 @@
     "pi-package"
   ],
   "license": "MIT",
+  "files": [
+    "extensions/*.ts",
+    "web/index.html",
+    "docs/UPGRADING.md"
+  ],
   "pi": {
     "extensions": [
       "./extensions/pi-remote.ts"

@@ -6,6 +6,7 @@ See the [user guide](../README.md) for current features, [upgrade guide](UPGRADI
 
 - Hubs now listen only on loopback. Use [Tailscale Serve](../README.md#tailscale-access) on Linux or macOS. Existing `tailscale` binds require [migration](UPGRADING.md#migrate-from-direct-tailscale-binding).
 - Standalone login works without browser storage. Both modes prevent framing and caching, and idle agents no longer run a heartbeat timer.
+- Use pi's package commands instead of `make install` and `make uninstall`. See [switching from a manual copy](UPGRADING.md#switch-from-a-manual-copy).
 
 ## Open work
 
@@ -14,7 +15,7 @@ These are candidates, not release commitments.
 - **Access control:** Evaluate read-only browser credentials and on-demand token rotation. Define how existing streams and in-flight requests lose access before adding controls.
 - **Extension compatibility:** Investigate documented visualization formats. Render supported data with safe browser primitives, without executing extension markup or requiring a pi-remote API.
 - **Images:** Investigate explicit opt-in upload and display with size limits and a privacy review. Keep image stripping as the default.
-- **Verification:** Automate the model-free checks in CI. Exercise worker replacement on macOS after a Node upgrade and check the mobile UI on a real device.
+- **Verification:** Exercise worker replacement after a real Homebrew Node upgrade and check the mobile UI on a real device.
 - **Distribution:** Prepare gallery screenshots. Before offering npm installation, address Node's restriction on directly running TypeScript under `node_modules` in the detached worker.
 
 ## Out of scope

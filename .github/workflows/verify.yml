@@ -1,0 +1,38 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install test tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+          npx playwright install --with-deps chromium
+      - name: Install test tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          command -v tmux || brew install tmux
+          npx playwright install chromium
+      - run: make verify

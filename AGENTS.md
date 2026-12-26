@@ -32,9 +32,9 @@ Read [docs/DESIGN.md](docs/DESIGN.md) and [docs/PLAN.md](docs/PLAN.md) before ma
 
 ## Verification
 
-Use Node.js 22.19+ and run `npm ci` from the repository root. Install the test browser once with `npx playwright install chromium`. `make verify` runs all five checks below without model calls. The TUI check also requires tmux and curl. Run `make help` for individual targets.
+Use Node.js 22.19+, npm and tmux. Run `npm ci` from the repository root, then `npx playwright install chromium` once. `make verify` runs all five checks below without model calls. [GitHub Actions](.github/workflows/verify.yml) runs the same target on Linux and macOS. Run `make help` for individual checks; use pi's package commands, not Make, to manage installations.
 
-- **Extensions or tests:** Run `make typecheck` for strict TypeScript and `make test` for regressions. `npx jiti test/smoke.ts` is mandatory and included in `make test` alongside `test/hub.ts` (real sockets and workers) and `test/repro-midstream-connect.ts` (real browser script in a DOM stub).
-- **Lifecycle or protocol:** Run `make check` for extracted browser JavaScript syntax and `make e2e` for the real pi TUI. The latter runs the locally installed pi CLI with a disposable copy, not the user's install. Use `PORT=<free-port>` to override the port or `PI=/absolute/path/to/pi` to test another pi version.
+- **Extensions or tests:** Run `make typecheck` for strict TypeScript, unused locals and parameters, and `make test` for regressions. `npx jiti test/smoke.ts` is mandatory and included in `make test` alongside `test/hub.ts` (real sockets and workers) and `test/repro-midstream-connect.ts` (real browser script in a DOM stub).
+- **Lifecycle or protocol:** Run `make check` for extracted browser JavaScript syntax and `make e2e` for the real pi TUI. `test/e2e.ts` copies the files listed by `npm pack --dry-run` into a disposable agent directory and uses a private tmux server. It defaults to a free port and the repository's pi CLI. Override with `make e2e PORT=<free-port> PI=/absolute/path/to/pi`.
 - **UI:** Run `make test-browser` for Playwright and Chromium. For layout changes, inspect desktop and mobile screenshots and check browser errors. Set `PIR_SCREENSHOTS` to a scratch directory to save screenshots. Stop and restart the serving listener after editing the cached HTML.
 - **Behavior changes:** Update the README, design and roadmap as applicable. Check `git diff --check` and keep unrelated files out of the change.

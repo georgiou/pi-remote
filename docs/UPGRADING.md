@@ -29,6 +29,8 @@ A stop/start, crash or reboot loses random browser and management keys, interact
 
 ## Switch from a manual copy
 
-Stop the old listener and any background hub. Move `~/.pi/agent/extensions/pi-remote/` outside the `extensions` directory so pi won't load both copies. Keep `~/.pi/agent/extensions/pi-remote.json` in place. Then follow [Install](../README.md#install).
+The old `make install` target copied files without registering a package. `pi remove` can't remove a manual copy. If you installed with `pi install` and see the package in `pi list`, use [Update or uninstall](../README.md#update-or-uninstall) instead.
+
+For a manual copy, stop the old listener and any background hub. Move `~/.pi/agent/extensions/pi-remote/` outside the `extensions` directory so pi won't load both copies. Keep `~/.pi/agent/extensions/pi-remote.json` in place. Then follow [Install](../README.md#install).
 
 To pin a specific release instead of tracking the default branch, append the tag to the Git source, for example `pi install git:github.com/georgiou/pi-remote@v0.7.0`.
