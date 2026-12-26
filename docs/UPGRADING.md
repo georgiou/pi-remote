@@ -1,0 +1,25 @@
+# Upgrading pi-remote
+
+For a routine update, follow [Update or uninstall](../README.md#update-or-uninstall). Check the exceptions below before restarting a running service. A pi `/reload` alone does **not** update the detached worker or replace an existing HTTP listener.
+
+## Upgrading a running hub
+
+**New hubs default to local pairing as of v0.7.0.** Any process with access to `remote/join.sock` can register an agent. If that's not appropriate, [configure manual pairing](../README.md#require-manual-pairing) before a cold start. Browser and management authentication are separate and still required.
+
+- **v0.6.0:** `/reload` and `/web hub restart` preserve the running hub's manual policy, credentials and pairings. To enable local pairing instead, follow the cold-start procedure below and run `/web restart` in the other updated agents.
+- **v0.5.0:** The worker doesn't support `/web hub restart`. It can report an authentication error on restart even when `/web hub status` succeeds. Stop and start it once, then use normal restarts for future updates.
+- **Older agents:** Run `/reload` in each terminal. If an existing listener still uses old code (for example, displayed extension messages are missing), run `/web stop`, `/reload`, then `/web` to reconnect. Have a fresh manual pairing key ready if needed. Refresh the browser after the hub updates.
+
+## Cold starts
+
+A stop/start, crash or reboot loses random browser and management keys, interactive pairings and session URLs. A planned background restart keeps these credentials **in memory only** and doesn't apply new settings.
+
+1. For a background hub, run `/web hub stop` in the managing terminal, update and `/reload` if needed, then `/web hub start`. For a dedicated hub, stop it with `/web stop` and relaunch `pi --web-hub-server`.
+2. Check `/web hub status` (dedicated: `/web status`) for the current login. Save the new background management key privately.
+3. Local agents retry automatically. For manual agents, [issue new keys](../README.md#require-manual-pairing) and use `/web restart` to reconnect. If you supply explicit keys, update `PI_REMOTE_HUB_PAIR` and `PI_REMOTE_HUB_PAIRS` together. Select the sessions again on the dashboard.
+
+## Switch from a manual copy
+
+Stop the old listener and any background hub. Move `~/.pi/agent/extensions/pi-remote/` outside the `extensions` directory so pi won't load both copies. Keep `~/.pi/agent/extensions/pi-remote.json` in place. Then follow [Install](../README.md#install).
+
+To pin a specific release instead of tracking the default branch, append the tag to the Git source, for example `pi install git:github.com/georgiou/pi-remote@v0.7.0`.
