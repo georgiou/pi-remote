@@ -1,4 +1,4 @@
-// Optional browser test: NODE_PATH=<directory containing playwright> node test/sidebar.cjs
+// Browser test: install Chromium once with `npx playwright install chromium`, then `make test-browser`.
 // Real UI with synthetic hub summaries and streams; never talks to pi or a model.
 const { chromium } = require('playwright');
 const { readFileSync } = require('node:fs');

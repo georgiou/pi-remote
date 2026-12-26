@@ -9,13 +9,23 @@ DEST   ?= $(HOME)/.pi/agent/extensions/pi-remote
 PORT   ?= 45999
 TOKEN  ?= testfixedtoken123
 TMUX_S ?= piremote
+PI     ?= $(CURDIR)/node_modules/.bin/pi
 
 .DEFAULT_GOAL := help
 
-.PHONY: help test check install uninstall e2e
+.PHONY: help verify test check typecheck test-browser install uninstall e2e
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-zA-Z0-9_-]+):.*## /\1 — /'
+
+verify: check typecheck test test-browser e2e ## All model-free checks, including Chromium and the pi TUI
+
+typecheck: ## Check the extension and tests, including native TypeScript compatibility
+	./node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target es2023 --module esnext \
+		--moduleResolution bundler --allowImportingTsExtensions --erasableSyntaxOnly extensions/*.ts test/*.ts
+
+test-browser: ## Desktop and mobile UI (first run: npx playwright install chromium)
+	node test/sidebar.cjs
 
 test: ## Server, hub and web tests (fake bridge, real sockets; no LLM)
 	npx jiti test/smoke.ts
@@ -23,13 +33,14 @@ test: ## Server, hub and web tests (fake bridge, real sockets; no LLM)
 	npx jiti test/repro-midstream-connect.ts
 
 check: ## Syntax-check the web JS (extract <script> from index.html + node --check)
-	@python3 -c "import re; print('\n'.join(re.findall(r'<script>(.*?)</script>', open('web/index.html').read(), re.S)))" | node --check
+	@js=$$(node -e 'for (const [, js] of require("node:fs").readFileSync(0, "utf8").matchAll(/<script>(.*?)<\/script>/gs)) console.log(js)' < web/index.html) && \
+		test -n "$$js" && printf '%s\n' "$$js" | node --check
 	@echo "web JS syntax OK"
 
 install: ## Copy the package into $(DEST) (auto-discovered; no settings link)
 	rm -rf "$(DEST)"
 	mkdir -p "$(DEST)"
-	cp package.json README.md "$(DEST)/"
+	cp package.json README.md LICENSE "$(DEST)/"
 	cp -r extensions web docs "$(DEST)/"
 	@echo "installed to $(DEST)"
 
@@ -44,16 +55,15 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	S="$(TMUX_S)-$$$$"; \
 	cleanup() { tmux kill-session -t "$$S" 2>/dev/null || true; rm -rf "$$D"; }; \
 	trap cleanup EXIT; \
-	if ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: port $(PORT) already in use"; exit 1; fi; \
+	check_free() { node -e 'const s = require("node:net").createServer(); s.listen($(PORT), "127.0.0.1", () => s.close())'; }; \
+	check_free; \
 	$(MAKE) --no-print-directory install DEST="$$D/agent/extensions/pi-remote"; \
 	mkdir -p "$$D/.pi"; \
 	echo '{"port":$(PORT),"bind":"::1","token":"ignored-project-token"}' > "$$D/.pi/pi-remote.json"; \
 	echo '{"bind":"127.0.0.1","token":"$(TOKEN)","hub":{"autoStart":"never"}}' > "$$D/agent/extensions/pi-remote.json"; \
 	echo 'export default pi => pi.registerCommand("pir-test", { handler() { pi.sendMessage({customType:"hidden",content:"private-data",display:false}); pi.sendMessage({customType:"test-report",content:"checks-passed",details:{key:"private-data"},display:true}); } });' > "$$D/agent/extensions/pir-test.ts"; \
-	tmux new-session -d -s "$$S" -x 200 -y 50 -c "$$D" "env -u PI_REMOTE_HUB_PAIR pi --agent-dir '$$D/agent' --offline --approve --web"; \
-	sleep 4; \
-	if ! ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: nothing listening on :$(PORT)"; exit 1; fi; \
-	code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(PORT)/api/state); \
+	tmux new-session -d -s "$$S" -x 200 -y 50 -c "$$D" "env -u PI_REMOTE_HUB_PAIR '$(PI)' --agent-dir '$$D/agent' --offline --approve --web"; \
+	code=$$(curl -s --retry 10 --retry-delay 1 --retry-connrefused -o /dev/null -w '%{http_code}' http://127.0.0.1:$(PORT)/api/state) || { echo "FAIL: no response on :$(PORT)"; exit 1; }; \
 	if [ "$$code" != "401" ]; then echo "FAIL: expected 401 without token, got $$code"; exit 1; fi; \
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -H "x-pi-remote-token: $(TOKEN)" http://127.0.0.1:$(PORT)/api/state); \
 	if [ "$$code" != "200" ]; then echo "FAIL: expected 200 with token, got $$code"; exit 1; fi; \
@@ -90,7 +100,7 @@ e2e: ## TUI E2E, zero LLM: installed pkg → --web → auth → /new → /reload
 	code=$$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "x-pi-remote-token: $(TOKEN)" -H 'content-type: application/json' -d '{"text":"/web stop"}' http://127.0.0.1:$(PORT)/api/message); \
 	if [ "$$code" != "202" ]; then echo "FAIL: /web stop from web: expected 202, got $$code"; exit 1; fi; \
 	sleep 2; \
-	if ss -H -tln 'sport = :$(PORT)' | grep -q .; then echo "FAIL: port still open after /web stop from web"; exit 1; fi; \
+	check_free; \
 	tmux send-keys -t "$$S" /new Enter; \
 	sleep 2; \
 	tmux send-keys -t "$$S" '/web status' Enter; \

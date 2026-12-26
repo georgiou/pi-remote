@@ -294,13 +294,18 @@ export default function (pi: ExtensionAPI) {
     announce(ctx, next);
   }
 
-  const hubUsage = "usage: /web hub [start|restart|status|pair|pairs|revoke <id>|stop]";
+  const hubActions = ["start", "restart", "status", "pair", "pairs", "revoke", "stop"] as const;
+  const hubSyntax = `hub [${hubActions.map(a => a === "revoke" ? "revoke <id>" : a).join("|")}]`;
+  const hubUsage = `usage: /web ${hubSyntax}`;
+  const webUsage = `/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|${hubSyntax}]`;
   const pairText = (key: string) => `Pairing ID ${pairId(key)}\nAgent pairing key (one agent only): ${key}`;
   const listPairs = (pairs: ReturnType<HubServer["manualPairs"]>) => pairs.length
     ? ["Manual pairing ID · dashboard agent", ...pairs.map(p => `${p.id} · ${p.agent ?? "offline"}`)].join("\n")
     : "No manual pairings.";
 
-  async function hubCommand(ctx: ExtensionContext, action = "status", ref?: string): Promise<void> {
+  async function hubCommand(ctx: ExtensionContext, requested = "status", ref?: string): Promise<void> {
+    const action = hubActions.find(name => name === requested);
+    if (!action) throw new Error(hubUsage);
     if (action === "revoke" ? !/^[a-f0-9]{16}$/.test(ref ?? "") : ref !== undefined) throw new Error(hubUsage);
     if (server?.isRunning && "dashboard" in server) {
       if (action === "pairs") return note(ctx, listPairs(server.manualPairs()));
@@ -308,7 +313,6 @@ export default function (pi: ExtensionAPI) {
       return note(ctx, "Dedicated hub: use /web status, /web pair or /web stop.");
     }
     if (action === "start") return start(ctx, "hub");
-    if (action !== "status" && action !== "pair" && action !== "pairs" && action !== "revoke" && action !== "stop" && action !== "restart") throw new Error(hubUsage);
     const operation: HubAction = action === "revoke" ? `revoke:${ref}` : action;
     if (!ctx.hasUI || ctx.mode === "rpc") throw new Error("manage the hub in a pi terminal");
     const path = hubPath();
@@ -409,7 +413,6 @@ export default function (pi: ExtensionAPI) {
     note(ctx, lines.join("\n"));
   }
 
-  const usage = "/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|hub [start|restart|status|pair|pairs|revoke <id>|stop]]";
   async function command(args: string, ctx: ExtensionContext): Promise<void> {
     const [cmd, ...rest] = args.trim().split(/\s+/);
     switch (cmd.toLowerCase()) {
@@ -441,7 +444,7 @@ export default function (pi: ExtensionAPI) {
         if (rest.length !== 1) return note(ctx, "usage: /web bind <IPv4 | IPv6 | tailscale>", "warning");
         return start(ctx, "standalone", rest[0]);
       default:
-        note(ctx, `usage: ${usage}`, "warning");
+        note(ctx, `usage: ${webUsage}`, "warning");
     }
   }
 
@@ -455,7 +458,7 @@ export default function (pi: ExtensionAPI) {
     return pending;
   }
   pi.registerCommand("web", {
-    description: `pi-remote: ${usage}`,
+    description: `pi-remote: ${webUsage}`,
     handler(args, ctx) {
       // A switch itself awaits session_shutdown, which waits for `pending`.
       // Never enqueue it behind the start/stop commands or it deadlocks.

@@ -170,6 +170,13 @@ async function background() {
   });
   try {
     configure();
+    const hubHelp = await owner.run("hub unknown");
+    const syntax = hubHelp.match(/usage: \/web (hub \[.+\])$/)?.[1];
+    assert(syntax && syntax.includes("revoke <id>"));
+    assert((await owner.run("unknown")).includes(syntax), "top-level help includes the full hub syntax");
+    for (const invalid of ["hub revoke", "hub revoke bad-id", "hub status extra", "hub pair a b"]) {
+      assert.equal(await owner.run(invalid), hubHelp);
+    }
     assert.match(await owner.run("config"), /hub\.autoStart: ask\s+\[default\]/);
     assert.match(await owner.run("config"), /hub\.pairing: local\s+\[default\]/);
     await owner.start(); // --web, Esc

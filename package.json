@@ -1,7 +1,15 @@
 {
   "name": "pi-remote",
   "version": "0.7.0",
-  "description": "Live web view + full control for your current pi session. In-process extension, zero runtime dependencies.",
+  "description": "View and control live pi sessions in a browser, individually or through a multi-agent dashboard. Zero runtime dependencies.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/georgiou/pi-remote.git"
+  },
+  "homepage": "https://github.com/georgiou/pi-remote#readme",
+  "bugs": {
+    "url": "https://github.com/georgiou/pi-remote/issues"
+  },
   "keywords": [
     "pi-package"
   ],
@@ -16,7 +24,10 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "jiti": "^2.6.0"
+    "@types/node": "22.19.19",
+    "jiti": "^2.6.0",
+    "playwright": "1.62.1",
+    "typescript": "5.9.3"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent@1.10.0": {

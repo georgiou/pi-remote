@@ -2,15 +2,16 @@
  * pi-remote smoke test — exercises the server module with a fake session bridge.
  *
  * Run from the repo root:
- *   npm install            # installs jiti (dev dep)
+ *   npm ci
  *   npx jiti test/smoke.ts
  */
 import assert from "node:assert/strict";
 import net from "node:net";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DEFAULT_PORT, RemoteServer, detectTailscaleIps, findTailscaleIps, loadConfig, normalizePort, readConfigFile, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
@@ -527,6 +528,32 @@ async function checkModels() {
   }
 }
 
+// Exercise the real module-relative HTML cache without writing into the checkout.
+async function checkHtmlCache(tmp: string) {
+  cpSync(join(__dirname, "../extensions"), join(tmp, "extensions"), { recursive: true });
+  mkdirSync(join(tmp, "web"));
+  const html = join(tmp, "web/index.html");
+  copyFileSync(join(__dirname, "../web/index.html"), html);
+  const moduleUrl = pathToFileURL(join(tmp, "extensions/server.ts"));
+  const { RemoteServer: FixtureServer }: typeof import("../extensions/server.ts") = await import(moduleUrl.href);
+
+  const page = async () => {
+    const server = new FixtureServer(makeBridge().bridge, { port: BASE_PORT + 500, bind: "127.0.0.1" });
+    try {
+      const { port } = await server.start();
+      const response = await fetch(`http://127.0.0.1:${port}/`);
+      assert.equal(response.status, 200);
+      return await response.text();
+    } finally {
+      await server.stop();
+    }
+  };
+  const marker = "<!--smoke-html-marker-->";
+  assert.ok(!(await page()).includes(marker), "prime the cache before stopping");
+  appendFileSync(html, marker);
+  assert.ok((await page()).endsWith(marker), "restarted server serves updated HTML");
+}
+
 // -------------------------------------------------------------------- main
 
 const watchdog = setTimeout(() => {
@@ -609,7 +636,8 @@ async function main() {
   }), undefined);
 
   // --- unit: a project can override the port, never network exposure or secrets
-  const tmp = mkdtempSync(join(tmpdir(), "pi-remote-cfg-"));
+  const tmp = mkdtempSync(join(tmpdir(), "pi-remote-smoke-"));
+  process.once("exit", () => rmSync(tmp, { recursive: true, force: true }));
   const globalCfg = join(tmp, "global.json");
   const projectCfg = join(tmp, "project.json");
   writeFileSync(globalCfg, JSON.stringify({ port: 4173, bind: "127.0.0.1", token: "globaltoken1" }));
@@ -1131,23 +1159,7 @@ async function main() {
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(server.isRunning, false, "server stopped via /api/stop");
 
-  // HTML cache is dropped on stop: /web stop + /web serves an edited
-  // web/index.html within the same pi process (module-level cache would
-  // otherwise survive restarts until the process itself exits).
-  {
-    const htmlPath = resolve(__dirname, "../web/index.html");
-    const original = readFileSync(htmlPath, "utf8");
-    try {
-      writeFileSync(htmlPath, original + "<!--smoke-html-marker-->");
-      const sHtml = new RemoteServer(bridge, { port: BASE_PORT + 500, bind: "127.0.0.1" });
-      const infoHtml = await sHtml.start();
-      const text = await (await fetch(`http://127.0.0.1:${infoHtml.port}/`)).text();
-      assert.match(text, /smoke-html-marker/, "restarted server serves updated HTML");
-      await sHtml.stop();
-    } finally {
-      writeFileSync(htmlPath, original);
-    }
-  }
+  await checkHtmlCache(tmp);
 
   clearTimeout(watchdog);
   console.log("ok — all pi-remote smoke tests passed");
