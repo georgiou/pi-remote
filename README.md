@@ -14,7 +14,7 @@ pi install git:github.com/georgiou/pi-remote
 
 Restart pi or run `/reload` in an existing session. Use `pi list` in your shell to confirm the installation. No build step, separate hub package or service is needed.
 
-The Git install tracks the default branch. To track stable releases instead, use `pi install npm:@georgiou/pi-remote` once npm's `latest` points to a stable version, not a release candidate. Install only one source. The unscoped `pi-remote` on npm is a different project.
+The Git install tracks the default branch. To track stable releases instead, use `pi install npm:@georgiou/pi-remote` once npm's `latest` points to `0.8.1` or a later stable version. Install only one source. The unscoped `pi-remote` on npm is a different project.
 
 Requires pi 1.10.0 or newer in the 1.x series. The hub uses Unix sockets and requires Node.js 22.19+.
 

@@ -1,6 +1,6 @@
 {
   "name": "@georgiou/pi-remote",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "View and control live pi sessions in a browser, individually or through a multi-agent dashboard. Zero runtime dependencies.",
   "repository": {
     "type": "git",
