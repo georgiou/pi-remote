@@ -15,7 +15,8 @@ typecheck: ## Check the extension and tests, including native TypeScript compati
 test-browser: ## Desktop and mobile UI (first run: npx playwright install chromium)
 	node test/sidebar.cjs
 
-test: ## Server, hub and web tests (fake bridge, real sockets; no LLM)
+test: ## Release checks, server, hub and web tests (fake bridge, real sockets; no LLM)
+	node test/release.mjs
 	npx jiti test/smoke.ts
 	npx jiti test/hub.ts
 	npx jiti test/repro-midstream-connect.ts

@@ -26,6 +26,7 @@
     "dist/*.js",
     "dist/package.json",
     "web/index.html",
+    "CHANGELOG.md",
     "docs/UPGRADING.md"
   ],
   "pi": {

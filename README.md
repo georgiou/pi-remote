@@ -18,7 +18,7 @@ This tracks the default branch. Use it until the first stable `@georgiou/pi-remo
 
 Requires pi 1.10.0 or newer in the 1.x series. The hub uses Unix sockets and requires Node.js 22.19+.
 
-Already using pi-remote? See [Update or uninstall](#update-or-uninstall) or [switch from a manual copy](docs/UPGRADING.md#switch-from-a-manual-copy).
+Already using pi-remote? See the [changelog](CHANGELOG.md), [update or uninstall](#update-or-uninstall) or [switch from a manual copy](docs/UPGRADING.md#switch-from-a-manual-copy).
 
 ## Open your first session
 

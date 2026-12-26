@@ -1,0 +1,103 @@
+name: Release
+run-name: ${{ github.event_name == 'push' && github.ref_name || 'Build a release candidate (no publish)' }}
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'georgiou/pi-remote' &&
+      ((github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+      - name: Check release commit, version and notes
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag=$GITHUB_REF_NAME
+            if [[ $(git cat-file -t "$GITHUB_REF") != tag ]] || ! git merge-base --is-ancestor HEAD origin/main; then
+              echo 'Expected an annotated tag on a commit in main.' >&2
+              exit 1
+            fi
+          else
+            tag="v$(node -p 'require("./package.json").version')"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              echo "Prepare the next version first: $tag already exists." >&2
+              exit 1
+            fi
+          fi
+          mkdir "$RUNNER_TEMP/release"
+          node scripts/release-notes.mjs "$tag" > "$RUNNER_TEMP/release/notes.md"
+      - run: npm ci --ignore-scripts
+      - name: Give the manual build a prerelease version in this checkout only
+        if: github.event_name == 'workflow_dispatch'
+        run: npm version --no-git-tag-version --ignore-scripts "$(node -p 'require("./package.json").version')-rc.$GITHUB_RUN_NUMBER"
+      - run: npm pack --pack-destination "$RUNNER_TEMP/release"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+
+  verify:
+    needs: prepare
+    uses: ./.github/workflows/verify.yml
+    with:
+      artifact: ${{ needs.prepare.outputs.artifact }}
+
+  # No checkout, dependency installation or package scripts in either write job.
+  npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.artifact != ''
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          path: release
+      - run: npm publish "./release/georgiou-pi-remote-${GITHUB_REF_NAME#v}.tgz" --access public --provenance --ignore-scripts
+
+  github:
+    needs: [prepare, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          path: release
+      - name: Create GitHub Release with the published tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "./release/georgiou-pi-remote-${GITHUB_REF_NAME#v}.tgz" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "pi-remote $GITHUB_REF_NAME" --notes-file release/notes.md

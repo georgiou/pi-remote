@@ -39,11 +39,13 @@ process.once("SIGTERM", () => void stopWorker().finally(() => process.exit(143))
 
 function fixture(port: number) {
   const env = { HOME: dir, PATH: process.env.PATH };
-  const [pack] = JSON.parse(execFileSync("npm", ["pack", "--offline", "--json", "--pack-destination", dir], {
-    env, encoding: "utf8",
-  }));
+  // On releases inspect the supplied archive without rebuilding or modifying it.
+  const tarball = process.env.PIR_TARBALL && resolve(process.env.PIR_TARBALL);
+  const args = tarball ? ["--dry-run", "--ignore-scripts", tarball] : ["--pack-destination", dir];
+  const [pack] = JSON.parse(execFileSync("npm", ["pack", "--offline", "--json", ...args], { env, encoding: "utf8" }));
+  assert.equal(pack.name, "@georgiou/pi-remote");
   const files: string[] = pack.files.map((file: { path: string }) => file.path);
-  for (const required of ["package.json", "LICENSE", "README.md", "docs/UPGRADING.md", "web/index.html",
+  for (const required of ["package.json", "LICENSE", "README.md", "CHANGELOG.md", "docs/UPGRADING.md", "web/index.html",
     "extensions/pi-remote.ts", "dist/hub-worker.js", "dist/package.json"]) {
     assert(files.includes(required), `missing from package: ${required}`);
   }
@@ -55,7 +57,7 @@ function fixture(port: number) {
   const npm = join(agent, "npm");
   mkdirSync(npm, { recursive: true });
   writeFileSync(join(npm, "package.json"), JSON.stringify({ name: "pi-extensions", private: true }));
-  execFileSync("npm", ["install", join(dir, pack.filename), "--offline", "--ignore-scripts",
+  execFileSync("npm", ["install", tarball || join(dir, pack.filename), "--offline", "--ignore-scripts",
     "--legacy-peer-deps", "--no-audit", "--no-fund"], { cwd: npm, env });
   writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: [`npm:${pack.name}@${pack.version}`] }));
   mkdirSync(extensions);
