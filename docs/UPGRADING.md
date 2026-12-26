@@ -13,6 +13,8 @@ The `tailscale` bind supported through v0.7.0 has been removed. Keep pi-remote o
 
 ## Upgrading a running hub
 
+`/web hub status` no longer prompts for management access. Use `/web hub login` in another trusted terminal to enter your saved management key. Until you also update the running hub (`/web hub restart` in a managing terminal), a connected non-manager may see only the socket and connection state instead of addresses and an agent count.
+
 **New hubs default to local pairing as of v0.7.0.** Any process with access to `remote/join.sock` can register an agent. If that's not appropriate, [configure manual pairing](../README.md#require-manual-pairing) before a cold start. Browser and management authentication are separate and still required.
 
 - **v0.6.0:** `/reload` and `/web hub restart` preserve the running hub's manual policy, credentials and pairings. To enable local pairing instead, follow the cold-start procedure below and run `/web restart` in the other updated agents.

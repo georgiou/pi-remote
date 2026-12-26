@@ -47,6 +47,14 @@ Run `/web` in each additional pi session, or start it with `pi --web`. By defaul
 
 **Local pairing trusts your OS account.** Any process with access to the private `remote/join.sock` can register an agent. Each gets a separate in-memory key, not browser access, control over other sessions or hub management. If untrusted processes can access your pi home, use manual pairing instead.
 
+### Check hub status or sign in as a manager
+
+`/web hub status` (or `/web hub`) never asks for a key. Connected agents see the hub's addresses and the number of connected agents. If you haven't joined, it reports whether it found a hub socket without connecting your session.
+
+Only a managing terminal also sees the **network key** and **management key**. The launching terminal already has this access. To manage the background hub from another trusted pi terminal, run `/web hub login` and enter the saved **management key** at the prompt, not on the command line. This works even if the launching terminal has closed.
+
+Login doesn't share your session. It lasts for this pi process, including `/new` and `/reload`, and isn't saved to disk. Run `/web hub status` again to see the credentials.
+
 ### Require manual pairing
 
 Set `"hub": { "pairing": "manual" }` in `~/.pi/agent/extensions/pi-remote.json` on the hub and joining agents. With a shared pi home, edit just one file. To change the running hub's policy, use `/web hub stop` then `/web hub start`; `/web hub restart` preserves the current settings.
@@ -76,7 +84,7 @@ A pencil **✎** beside a session marks an unsent draft in this tab. Switching w
 
 - `/web stop` or quitting pi disconnects **only that agent**. In the browser, choose **⋯ → Disconnect**.
 - `/web hub stop` shuts down the **entire background hub**. Running local agents, including the launching agent, keep retrying. Use `/web stop` on any agent that should stay disconnected.
-- To manage the hub after the first pi session exits, run `/web hub status`, `/web hub pair`, `/web hub restart` or `/web hub stop` in another pi terminal and enter the saved management key when prompted.
+- Management commands such as `/web hub restart` and `/web hub stop` still require the management key. If you haven't signed in, they prompt for it.
 
 If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separate terminal. That pi session isn't shared. Use `/web status`, `/web pair` and `/web stop` there. Unlike a background hub, it stops when you quit that terminal's pi process.
 
@@ -211,7 +219,7 @@ Use the generator above for each management and pairing key. Never share the man
 - **Port already in use:** Stop the other listener or launch with `pi --web --web-port 4174`.
 - **Pairing limit:** A hub holds 64 keys. At capacity it reuses slots from disconnected local agents first. Active, newly issued and manual keys are protected. Use `/web hub pairs` and `/web hub revoke <id>` to free unused manual slots.
 - **Pairing fails:** Check the pairing policy and socket directory. Local mode needs `join.sock` as well as `hub.sock`. In manual mode, use a fresh agent key. Never remove either socket unless you've verified that no hub is running.
-- **Lost the management key:** If the original pi process is still running, use `/web hub status` there. Otherwise, identify and verify the correct `extensions/hub-worker.ts` process before sending it `SIGTERM`. Start a new hub and pair the agents again.
+- **Lost the management key:** Use `/web hub status` in the launching terminal or another pi process where you ran `/web hub login`. Otherwise, identify and verify the correct `extensions/hub-worker.ts` process before sending it `SIGTERM`. Start a new hub and pair the agents again.
 
 ## Update or uninstall
 

@@ -8,9 +8,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HubLink, HubServer, hubPresent, localPair, pairId } from "../extensions/hub.ts";
+import { connect } from "node:tls";
+import { CONTROL_PROTOCOL, INFO_PROTOCOL, HubLink, HubServer, hubPresent, localPair, pairId, transport } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
-import { hubNode, launchHub, manageHub } from "../extensions/background.ts";
+import { hubNode, launchHub, manageHub, readHubInfo } from "../extensions/background.ts";
 import { checkHeaders } from "./http.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pir-hub-"));
@@ -33,15 +34,15 @@ const canary = createServer((_req, res) => { hits++; res.end("unrelated service"
 function agent(name: string, hub = false) {
   const flags: Record<string, unknown> = hub ? { "web-hub-server": true } : { web: true };
   const events = new Map<string, Function>();
-  const notes: string[] = [], sent: string[] = [];
+  const notes: string[] = [], sent: string[] = [], inputs: string[] = [];
   let pair = "";
   const prompts: string[][] = [];
   let choice: number | undefined;
   let command: Function;
   const ctx = {
-    cwd: dir, hasUI: true, isIdle: () => true, isProjectTrusted: () => true,
+    cwd: dir, hasUI: true, mode: "interactive", isIdle: () => true, isProjectTrusted: () => true,
     ui: {
-      notify: (text: string) => notes.push(text), input: async () => pair,
+      notify: (text: string) => notes.push(text), input: async (title: string) => { inputs.push(title); return pair; },
       select: async (_title: string, options: string[]) => {
         prompts.push(options);
         return choice === undefined ? undefined : options[choice];
@@ -61,7 +62,7 @@ function agent(name: string, hub = false) {
     on: (n: string, f: Function) => { events.set(n, f); return () => events.delete(n); },
   } as any);
   return {
-    notes, sent, events, flags, ctx, prompts,
+    notes, sent, events, flags, ctx, prompts, inputs,
     choose: (index?: number) => { choice = index; },
     input: (key: string) => { pair = key; },
     async run(args: string) { await command(args, ctx); return notes.at(-1) ?? ""; },
@@ -76,6 +77,40 @@ async function until(check: () => Promise<boolean>, max = 1500) {
     if (Date.now() > deadline) assert.fail("condition timed out");
     await sleep(20);
   }
+}
+
+// Read the raw reply to check what the hub actually sends, not just what the terminal prints.
+async function statusIsolation() {
+  const hub = new HubServer(socket, { bind: "127.0.0.1", port }, [], randomBytes(32).toString("base64url"));
+  const pair = hub.pair(), first = new HubLink(socket, pair), next = new HubLink(socket, pair);
+  const request = (auth: { identity: string; psk: Buffer }, protocol = INFO_PROTOCOL) => new Promise<string>(resolve => {
+    const client = connect({ ...transport, path: socket, ALPNProtocols: [protocol], rejectUnauthorized: false, pskCallback: () => auth });
+    let text = "";
+    client.setTimeout(2000, () => client.destroy());
+    client.on("data", chunk => { text += chunk; });
+    client.on("error", () => client.destroy());
+    client.once("close", () => resolve(text));
+  });
+  await hub.start();
+  try {
+    await first.start((_req, res) => res.end());
+    const auth = HubLink.infoAuth(first)!;
+    const expected = { urls: [`${base}/`], agents: 1, background: true };
+    assert.deepEqual(JSON.parse(await request(auth)), expected);
+    assert.equal(await request(auth, CONTROL_PROTOCOL), "", "status cannot negotiate management");
+    assert.equal(await request({ ...auth, identity: "admin:status" }, CONTROL_PROTOCOL), "");
+    assert.equal(await request({ ...auth, psk: Buffer.from(pair) }), "", "pairing alone is not a live link");
+    first.stop();
+    await until(async () => !hub.info.agents);
+    assert.equal(await request(auth), "", "read access expires on disconnect");
+    await next.start((_req, res) => res.end());
+    assert.deepEqual(await readHubInfo(next), expected);
+    assert.equal(await request(auth), "", "reusing the pairing cannot restore the old read capability");
+    const fresh = HubLink.infoAuth(next)!;
+    assert(hub.revoke(pairId(pair)));
+    assert.equal(await request(fresh), "", "revoking an agent also revokes status");
+  } finally { first.stop(); next.stop(); await hub.stop(); }
+  console.log("ok — hub status is read-only and bound to the active agent connection");
 }
 
 // Exercise the real 64-slot boundary: 62 manual reservations, one issued
@@ -98,12 +133,25 @@ async function capacityAndReload() {
     await current.start();
     await until(async () => await count() === 1);
     assert.throws(() => hub.pair(), /limit reached/);
+    const limited = await current.run("hub");
+    assert(limited.includes(`${base}/ (1 connected)`) && limited.includes("/web hub login"));
+    assert(!limited.includes(admin) && !limited.includes(hub.key));
+    assert.equal(current.inputs.length, 0, "a status check needs neither a prompt nor a free pairing slot");
+    current.input(admin);
+    const login = await current.run("hub login");
+    assert.match(login, /management access enabled/);
+    assert(!login.includes(admin) && !login.includes(hub.key));
+    assert.equal(current.inputs.length, 1);
+    current.input("");
     await current.run("restart");
     await until(async () => (await current.run("status")).includes(": connected to hub"), 4000);
     const before = await hub.handoff();
     assert.equal(before.pairs.length, 64);
     const original = before.routes[0].id;
     await reload(current, next);
+    assert((await next.run("hub status")).includes(hub.key), "login survives reload");
+    assert.match(await next.run("hub pairs"), /Manual pairing ID/);
+    assert.equal(next.inputs.length, 0);
     assert.equal((await hub.handoff()).routes[0].id, original, "compatible reload keeps its route");
     Object.defineProperty(HubLink, "revision", { value: revision + 1 });
     await reload(next, current);
@@ -173,11 +221,13 @@ async function background() {
     configure();
     const hubHelp = await owner.run("hub unknown");
     const syntax = hubHelp.match(/usage: \/web (hub \[.+\])$/)?.[1];
-    assert(syntax && syntax.includes("revoke <id>"));
+    assert(syntax && syntax.includes("revoke <id>") && syntax.includes("login"));
     assert((await owner.run("unknown")).includes(syntax), "top-level help includes the full hub syntax");
-    for (const invalid of ["hub revoke", "hub revoke bad-id", "hub status extra", "hub pair a b"]) {
+    for (const invalid of ["hub revoke", "hub revoke bad-id", "hub status extra", "hub login extra", "hub pair a b"]) {
       assert.equal(await owner.run(invalid), hubHelp);
     }
+    for (const cmd of ["hub", "hub status", "hub login"]) assert.match(await owner.run(cmd), /no hub running/);
+    assert.equal(owner.inputs.length, 0);
     const standalone = await owner.run("config");
     assert.match(standalone, /hub\.autoStart: ask\s+\[default\]/);
     assert.match(standalone, /hub\.pairing: local\s+\[default\]/);
@@ -283,6 +333,11 @@ async function background() {
     assert.equal((await get(base)).status, 401);
     assert.equal((await get(base, admin)).status, 401);
     assert.match(await other.run("hub start"), /already exists/);
+    const detected = await other.run("hub status");
+    assert(detected.includes("not connected") && detected.includes("/web hub login") && detected.includes(socket));
+    assert(!detected.includes(admin) && !detected.includes(browser) && !detected.includes(base));
+    assert.equal(other.inputs.length, 0);
+    assert.equal((await list()).length, 1, "status never joins a hub");
     const pair = (await owner.run("hub pair")).split(": ")[1];
     assert(pair && pair !== browser && pair !== admin);
     for (const denied of [browser, pair, randomBytes(32).toString("base64url")]) {
@@ -298,6 +353,22 @@ async function background() {
     await other.start(pair);
     assert.equal(other.prompts.length, 0);
     await until(async () => (await list()).length === 2);
+    const inputs = other.inputs.length;
+    const redacted = await other.run("hub status");
+    assert(redacted.includes(`${base}/ (2 connected)`) && redacted.includes("/web hub login"));
+    assert(![browser, admin, pair, "Network key:", "Management key"].some(s => redacted.includes(s)));
+    assert.equal(await other.run("hub"), redacted);
+    assert.equal(other.inputs.length, inputs);
+    other.input("");
+    assert.match(await other.run("hub login"), /cancelled/);
+    for (const denied of [browser, pair]) {
+      other.input(denied);
+      assert.match(await other.run("hub login"), /authentication failed/);
+      assert.equal(await other.run("hub status"), redacted, "failed login must not grant or remember access");
+    }
+    assert.match(await other.run("hub stop"), /authentication failed/);
+    assert.equal(other.inputs.length, inputs + 4);
+    assert.equal((await list()).length, 2);
     other.input(randomBytes(32).toString("base64url"));
     assert.match(await other.run("restart"), /authentication failed/);
     assert.equal((await list()).length, 2, "failed re-pair leaves the original link alive");
@@ -323,6 +394,7 @@ async function background() {
       assert.equal((await result.json()).sessionId, session.name);
     }
     assert((await owner.run("hub status")).includes(browser));
+    assert.equal(await other.run("hub status"), redacted, "a replacement link can read the new worker's status");
     const late = agent("late");
     try {
       await late.start(spare); // Unused authorizations survive as well.
@@ -345,21 +417,34 @@ async function background() {
       assert.match(late.notes.at(-1)!, /authentication failed/);
     } finally { await late.quit(); }
     await until(async () => (await list()).length === 2, 9000);
-    const blocked = await fetch(`${base}/s/${id}/api/message`, {
-      method: "POST", headers: { authorization: `Bearer ${browser}`, "content-type": "application/json" },
-      body: JSON.stringify({ text: "/web hub stop" }),
-    });
-    assert.equal(blocked.status, 400);
+    for (const text of ["/web hub stop", "/web hub login", "/web hub status"]) {
+      const blocked: Response = await fetch(`${base}/s/${id}/api/message`, {
+        method: "POST", headers: { authorization: `Bearer ${browser}`, "content-type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      assert.equal(blocked.status, 400);
+    }
     await owner.run("stop");
     await until(async () => (await list()).length === 1);
     assert.match(await owner.run("hub status"), /1 connected/);
     await owner.quit();
     assert.equal((await list())[0].name, "other", "hub outlives the initiating session");
-    process.env.PI_REMOTE_HUB_ADMIN = randomBytes(32).toString("base64url");
     other.input(admin);
-    assert.match(await other.run("hub status"), /1 connected/);
-    other.input(""); // replacement is remembered in memory
+    const beforeLogin = other.inputs.length;
+    for (const stale of ["wrong length", randomBytes(32).toString("base64url")]) {
+      process.env.PI_REMOTE_HUB_ADMIN = stale;
+      const info = await other.run("hub status");
+      assert(info.includes("1 connected") && info.includes("Management access not verified"));
+      assert(!info.includes(browser) && !info.includes(stale) && !info.includes(admin));
+    }
+    assert.equal(other.inputs.length, beforeLogin, "stale credentials never prompt on status");
+    assert.match(await other.run("hub login"), /management access enabled/);
+    assert.match(other.inputs.at(-1)!, /Stored key rejected/);
+    other.input("");
     delete process.env.PI_REMOTE_HUB_ADMIN;
+    const full = await other.run("hub status");
+    assert(full.includes(browser) && full.includes(admin));
+    assert.equal(other.inputs.length, beforeLogin + 1, "explicit login remembered after the launcher exits");
     assert.match(await other.run("hub stop"), /background hub stopped/);
     await until(async () => !existsSync(socket));
     assert(!other.events.has("input"));
@@ -413,6 +498,16 @@ async function background() {
       await Promise.all([auto.start(), second.start()]);
       assert(auto.events.has("input") && second.events.has("input"));
       assert.equal((await manageHub(socket, admin, "status")).agents, 3);
+      assert.match(await auto.run("hub login"), /pi terminal/);
+      second.ctx.mode = "rpc";
+      assert.match(await second.run("hub login"), /pi terminal/);
+      for (const client of [auto, second]) {
+        const info = await client.run("hub status");
+        assert(info.includes("3 connected") && !info.includes(network) && !info.includes(admin));
+        assert.equal(client.inputs.length, 0);
+      }
+      second.ctx.mode = "interactive";
+      assert((await second.run("hub status")).includes(network), "a valid management environment key authorizes status");
       assert.match(await other.run("hub restart"), /background hub restarted/);
       await until(async () => (await manageHub(socket, admin, "status")).agents === 3, 9000);
       assert(hubPresent(joinSocket));
@@ -572,6 +667,11 @@ async function run() {
     a.events.get("agent_start")!({});
     assert.equal((await list()).find((s: any) => s.name === "alpha").outcome, undefined);
     assert(![await a.run("status"), await b.run("status"), await a.run("config")].some(note => note.includes(key)));
+    const dedicated = await a.run("hub status");
+    assert(dedicated.includes(`${base}/ http://[::1]:${port}/ (2 connected)`) && dedicated.includes("dedicated terminal"));
+    assert(!dedicated.includes(key) && !dedicated.includes(first) && !dedicated.includes(second));
+    assert.match(await hub.run("hub status"), /2 connected/);
+    assert.match(await hub.run("hub login"), /Dedicated hub/);
     const alpha = `/s/${sessions.find((s: any) => s.name === "alpha").id}`;
     const beta = `/s/${sessions.find((s: any) => s.name === "beta").id}`;
     for (const [method, path] of [
@@ -637,6 +737,9 @@ async function run() {
           res.end();
         }
       });
+      assert.deepEqual(await readHubInfo(rogue), {
+        urls: [`${base}/`, `http://[::1]:${port}/`], agents: 2, background: false,
+      }, "an agent receives only the read-only fields without changing the peer count");
       const entry = (await list()).find((s: any) => s.name === "rogue");
       assert(entry && entry.id !== "chosen" && !("url" in entry));
       assert(!("branch" in entry), "ignore obsolete branch metadata");
@@ -701,6 +804,7 @@ async function run() {
     assert.equal((await get("/api/sessions", { authorization: `Bearer ${privateKey}` })).status, 200);
     await hub.quit();
     await background();
+    await statusIsolation();
     await capacityAndReload();
     writeFileSync(socket, "not a socket");
     await assert.rejects(new HubServer(socket, { bind: "127.0.0.1" }).start(), /private/);

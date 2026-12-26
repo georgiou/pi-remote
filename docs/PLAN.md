@@ -5,6 +5,7 @@ See the [user guide](../README.md) for current features, [upgrade guide](UPGRADI
 ## Unreleased
 
 - Hubs now listen only on loopback. Use [Tailscale Serve](../README.md#tailscale-access) on Linux or macOS. Existing `tailscale` binds require [migration](UPGRADING.md#migrate-from-direct-tailscale-binding).
+- `/web hub status` no longer prompts. Connected agents see addresses and an agent count. Use `/web hub login` to authenticate another managing terminal for the lifetime of that pi process.
 - Standalone login works without browser storage. Both modes prevent framing and caching, and idle agents no longer run a heartbeat timer.
 - Use pi's package commands instead of `make install` and `make uninstall`. See [switching from a manual copy](UPGRADING.md#switch-from-a-manual-copy).
 

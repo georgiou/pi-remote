@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, type HubAction } from "./hub.ts";
-import { launchHub, manageHub, ManagementAuthError } from "./background.ts";
+import { launchHub, manageHub, ManagementAuthError, readHubInfo } from "./background.ts";
 import { sanitizeMessage, toolArguments } from "./transcript.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
@@ -254,7 +254,7 @@ export default function (pi: ExtensionAPI) {
     announce(ctx, next);
   }
 
-  const hubActions = ["start", "restart", "status", "pair", "pairs", "revoke", "stop"] as const;
+  const hubActions = ["start", "restart", "status", "login", "pair", "pairs", "revoke", "stop"] as const;
   const hubSyntax = `hub [${hubActions.map(a => a === "revoke" ? "revoke <id>" : a).join("|")}]`;
   const hubUsage = `usage: /web ${hubSyntax}`;
   const webUsage = `/web [start|standalone|stop|restart|status|url|config|bind <addr>|pair|${hubSyntax}]`;
@@ -263,29 +263,47 @@ export default function (pi: ExtensionAPI) {
     ? ["Manual pairing ID · dashboard agent", ...pairs.map(p => `${p.id} · ${p.agent ?? "offline"}`)].join("\n")
     : "No manual pairings.";
 
+  const hubSummary = ({ urls, agents, background }: HubServer["info"]) =>
+    `pi-remote ${background ? "background" : "dedicated"} hub: ${urls.join(" ")} (${agents} connected)`;
+
+  async function agentStatus(ctx: ExtensionContext, path: string, link: HubLink | undefined, rejected: boolean) {
+    // Never open a pairing or guess the running hub's addresses from a config file.
+    const info = link?.connected ? await readHubInfo(link).catch(() => undefined) : undefined;
+    const connection = link ? (link.connected ? "connected as an agent" : "reconnecting") : "not connected (/web to join)";
+    const hint = info && !info.background ? "Manage this hub in its dedicated terminal."
+      : `${rejected ? "Management access not verified. " : ""}/web hub login for background hub management.`;
+    note(ctx, [info ? hubSummary(info) : `pi-remote: hub socket found — ${path}`, `This session: ${connection}. ${hint}`].join("\n"));
+  }
+
   async function hubCommand(ctx: ExtensionContext, requested = "status", ref?: string): Promise<void> {
     const action = hubActions.find(name => name === requested);
     if (!action) throw new Error(hubUsage);
     if (action === "revoke" ? !/^[a-f0-9]{16}$/.test(ref ?? "") : ref !== undefined) throw new Error(hubUsage);
     if (server?.isRunning && "dashboard" in server) {
+      // A dedicated listener retained across /reload may predate the info query.
+      if (action === "status" && server.info) return note(ctx, `${hubSummary(server.info)}\nUse /web status for the browser login.`);
       if (action === "pairs") return note(ctx, listPairs(server.manualPairs()));
       if (action === "revoke") return note(ctx, server.revoke(ref!) ? `Revoked pairing ${ref}` : "Unknown manual pairing ID");
       return note(ctx, "Dedicated hub: use /web status, /web pair or /web stop.");
     }
     if (action === "start") return start(ctx, "hub");
-    const operation: HubAction = action === "revoke" ? `revoke:${ref}` : action;
-    if (!ctx.hasUI || ctx.mode === "rpc") throw new Error("manage the hub in a pi terminal");
+    const operation: HubAction = action === "login" ? "status" : action === "revoke" ? `revoke:${ref}` : action;
+    const terminal = ctx.hasUI && ctx.mode !== "rpc";
+    if (!terminal && action !== "status") throw new Error("manage the hub in a pi terminal");
     const path = hubPath();
     if (!hubPresent(path)) return note(ctx, "pi-remote: no hub running");
-    let key = admin ?? process.env.PI_REMOTE_HUB_ADMIN;
+    let key = terminal ? admin ?? process.env.PI_REMOTE_HUB_ADMIN : undefined;
     let reply: Awaited<ReturnType<typeof manageHub>> | undefined;
     if (key) {
       try { reply = await manageHub(path, key, operation); }
       catch (err) {
         if (!(err instanceof ManagementAuthError)) throw err;
-        // Do not clear the old capability on a transient transport failure.
-        // Prompt once and replace it only after successful authentication.
+        // Keep the old capability until a replacement has been authenticated.
       }
+    }
+    if (!reply && action === "status") {
+      const link = server?.isRunning && !("dashboard" in server) ? server.hub : undefined;
+      return agentStatus(ctx, path, link?.path === path ? link : undefined, !!key);
     }
     if (!reply) {
       const retry = !!key;
@@ -294,7 +312,16 @@ export default function (pi: ExtensionAPI) {
       catch { /* cancelled */ }
       if (!key) return note(ctx, "pi-remote: cancelled");
       reply = await manageHub(path, key, operation);
-      if (retry) admin = key;
+      if (retry && action !== "login") admin = key;
+    }
+    if (action === "login" || action === "status") {
+      if (!reply.urls || !reply.key || !key || reply.agents === undefined) throw new Error("invalid management response");
+      if (action === "login") {
+        admin = key;
+        return note(ctx, "pi-remote: management access enabled for this pi process. Use /web hub status for credentials.");
+      }
+      const summary = hubSummary({ urls: reply.urls, agents: reply.agents, background: true });
+      return note(ctx, `${summary}\nUsername: pi\nNetwork key: ${reply.key}\nManagement key (save privately): ${key}`);
     }
     if (reply.pairs) return note(ctx, listPairs(reply.pairs));
     if (reply.revoked) return note(ctx, `Revoked pairing ${reply.revoked}`);
@@ -308,8 +335,7 @@ export default function (pi: ExtensionAPI) {
       return note(ctx, "pi-remote: background hub stopped");
     }
     if (reply.pair) return note(ctx, pairText(reply.pair));
-    if (!reply.urls || !reply.key) throw new Error("invalid management response");
-    note(ctx, `pi-remote background hub: ${reply.urls.join(" ")} (${reply.agents} connected)\nUsername: pi\nNetwork key: ${reply.key}\nManagement key (save privately): ${key}`);
+    throw new Error("invalid management response");
   }
 
   function showStatus(ctx: ExtensionContext): void {

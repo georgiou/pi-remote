@@ -1014,7 +1014,7 @@ async function main() {
     const cRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
     const cf = sseFrames(cRes);
     assert.equal((await cf.next()).event, "hello");
-    for (const text of ["/web hub start", "/web hub status", "/web  HuB stop", "/web pair", "/web restart"]) {
+    for (const text of ["/web hub start", "/web hub status", "/web hub login", "/web  HuB stop", "/web pair", "/web restart"]) {
       assert.equal((await req(base, "/api/message", { method: "POST", token: T, body: { text } })).status, 400);
     }
     const c5 = await req(base, "/api/message", { method: "POST", token: T, body: { text: "/web status" } });

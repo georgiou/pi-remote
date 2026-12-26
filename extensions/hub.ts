@@ -36,6 +36,7 @@ export const transport = {
 } as const;
 export const newKey = () => randomBytes(32).toString("base64url");
 export const CONTROL_PROTOCOL = "pi-remote-control/1";
+export const INFO_PROTOCOL = "pi-remote-info/1";
 export type HubAction = "status" | "pair" | "pairs" | `revoke:${string}` | "stop" | "restart";
 const managementId = /^admin:(?:status|pair|pairs|revoke:[a-f0-9]{16}|stop|restart)$/;
 export const pairId = (key: string) => identity(key).slice(0, 16);
@@ -51,6 +52,8 @@ export interface HubHandoff {
 // this TLS session. Neither the browser key nor a pairing key is forwarded.
 const channelToken = (socket: tls.TLSSocket) =>
   socket.exportKeyingMaterial(32, "EXPORTER-pi-remote", Buffer.from("v1")).toString("base64url");
+// A separate, short-lived read capability tied to this exact agent connection.
+const infoKey = (socket: tls.TLSSocket) => socket.exportKeyingMaterial(32, "EXPORTER-pi-remote-info", Buffer.from("v1"));
 function identity(key: string): string {
   if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error("invalid agent pairing key");
   return createHash("sha256").update(key).digest("hex");
@@ -103,6 +106,12 @@ export class HubLink {
     const link = new HubLink(previous.path, previous.key, previous.localConfig);
     link.active = true;
     return link;
+  }
+
+  // Static so a compatible link retained across /reload can use the new query.
+  static infoAuth(link: HubLink) {
+    if (!link.connected || !link.socket || link.socket.destroyed) return;
+    return { identity: `info:${identity(link.key)}`, psk: infoKey(link.socket) };
   }
 
   // A fresh pairing using the same key must not inherit an open browser tab.
@@ -276,7 +285,7 @@ const routes = new Set([
   "POST model", "POST session", "POST message", "POST abort", "POST stop",
 ]);
 
-type Peer = { id: string; channel: h2.ClientHttp2Session; token: string };
+type Peer = { id: string; channel: h2.ClientHttp2Session; token: string; infoKey: Buffer };
 
 /** Bounded summary, not /api/state. Never trust an agent to supply its own
  * routing ID, a URL, markup, or additional fields for the dashboard. */
@@ -356,6 +365,9 @@ export class HubServer {
     this.urls = this.binds.map(b => `http://${urlHost(b)}:${this.port}/`);
     for (const key of pairs) this.pair(key);
   }
+
+  /** Only these fields may be disclosed to a connected agent. */
+  get info() { return { urls: this.urls, agents: this.peers.size, background: !!this.admin }; }
 
   pair(key = newKey()): string {
     if (key === this.key) throw new Error("hub.token must differ from agent pairing keys");
@@ -473,11 +485,17 @@ export class HubServer {
     if (hubPresent(this.path) && !previous) throw new Error(`hub socket already exists: ${this.path} (check for a running hub)`);
     const endpoint = joinPath(this.path);
     if (this.localPairing && hubPresent(endpoint) && !previous?.localPairing) throw new Error(`local pairing socket already exists: ${endpoint}`);
-    const ids = new WeakMap<tls.TLSSocket, string>();
+    const ids = new WeakMap<tls.TLSSocket, string | { agent: string; peer: Peer }>();
     const local = tls.createServer({
       ...transport, handshakeTimeout: 5000,
-      ALPNProtocols: this.admin ? ["h2", CONTROL_PROTOCOL] : ["h2"],
+      ALPNProtocols: this.admin ? ["h2", INFO_PROTOCOL, CONTROL_PROTOCOL] : ["h2", INFO_PROTOCOL],
       pskCallback: (socket, id) => {
+        if (id.startsWith("info:")) {
+          const agent = id.slice(5), peer = this.peers.get(agent);
+          if (!peer) return null;
+          ids.set(socket, { agent, peer });
+          return peer.infoKey;
+        }
         if (this.peers.has(id)) return null;
         ids.set(socket, id);
         // Agent identities are hex digests. The management identities
@@ -491,6 +509,13 @@ export class HubServer {
       const id = ids.get(socket);
       if (!this.isRunning || !id || socket.getCipher().name !== cipher) return socket.destroy();
       socket.disableRenegotiation();
+      if (typeof id !== "string") {
+        // Reject a disconnect, revocation or replacement during the handshake.
+        if (socket.alpnProtocol !== INFO_PROTOCOL || this.peers.get(id.agent) !== id.peer) return socket.destroy();
+        socket.on("error", () => socket.destroy());
+        socket.end(JSON.stringify(this.info), () => socket.destroy());
+        return;
+      }
       if (id.startsWith("admin:")) {
         if (!this.admin || socket.alpnProtocol !== CONTROL_PROTOCOL) return socket.destroy();
         // Only act after the authenticated handshake. No management API on TCP.
@@ -532,7 +557,7 @@ export class HubServer {
       const channel = h2.connect("https://localhost", {
         createConnection: () => socket, settings: { enablePush: false },
       });
-      const peer: Peer = { id: randomUUID(), channel, token: channelToken(socket) };
+      const peer: Peer = { id: randomUUID(), channel, token: channelToken(socket), infoKey: infoKey(socket) };
       this.peers.set(id, peer);
       channel.on("error", () => channel.destroy());
       channel.once("close", () => {

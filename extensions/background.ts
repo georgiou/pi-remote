@@ -3,7 +3,7 @@ import { fork } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { connect } from "node:tls";
-import { CONTROL_PROTOCOL, hubPresent, newKey, transport, type HubAction } from "./hub.ts";
+import { CONTROL_PROTOCOL, INFO_PROTOCOL, HubLink, hubPresent, newKey, transport, type HubAction, type HubServer } from "./hub.ts";
 import type { HubOptions } from "./config.ts";
 import type { RemoteServer } from "./server.ts";
 
@@ -99,21 +99,36 @@ interface ControlReply {
   error?: string;
 }
 
+export async function manageHub(path: string, admin: string, action: HubAction): Promise<ControlReply> {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(admin)) throw new ManagementAuthError("invalid hub management key");
+  return requestHub(path, CONTROL_PROTOCOL, { identity: `admin:${action}`, psk: Buffer.from(admin) }, action === "restart" ? 20_000 : 5000);
+}
+
+/** No management credential, new pairing or HTTP listener. Older hubs lack this query. */
+export async function readHubInfo(link: HubLink): Promise<HubServer["info"] | undefined> {
+  const auth = HubLink.infoAuth(link);
+  if (!auth) return;
+  const info = await requestHub<HubServer["info"]>(link.path, INFO_PROTOCOL, auth, 1500);
+  // Never render arbitrary peer-supplied text or links in the terminal.
+  if (typeof info.background !== "boolean" || !Number.isSafeInteger(info.agents) || info.agents < 1 || info.agents > 64) return;
+  if (!Array.isArray(info.urls) || !info.urls.length || info.urls.length > 2 ||
+      !info.urls.every(url => typeof url === "string" && /^http:\/\/(127\.0\.0\.1|\[::1\]):\d{1,5}\/$/.test(url))) return;
+  return info;
+}
+
 /** One bounded, mutually authenticated response on the private Unix socket.
  * The PSK identity is the operation, never the secret itself. */
-export function manageHub(path: string, admin: string, action: HubAction): Promise<ControlReply> {
+function requestHub<T>(path: string, protocol: string, auth: { identity: string; psk: Buffer }, timeout: number): Promise<T> {
   return new Promise((resolve, reject) => {
     if (!hubPresent(path)) throw new Error("no hub running");
-    if (!/^[A-Za-z0-9_-]{43}$/.test(admin)) throw new Error("invalid hub management key");
     const socket = connect({
-      ...transport, path, ALPNProtocols: [CONTROL_PROTOCOL], rejectUnauthorized: false,
-      pskCallback: () => ({ identity: `admin:${action}`, psk: Buffer.from(admin) }),
+      ...transport, path, ALPNProtocols: [protocol], rejectUnauthorized: false, pskCallback: () => auth,
     });
-    const timer = setTimeout(() => socket.destroy(), action === "restart" ? 20_000 : 5000);
+    const timer = setTimeout(() => socket.destroy(), timeout);
     let text = "", authenticated = false;
     socket.on("error", () => socket.destroy());
     socket.once("secureConnect", () => {
-      if (socket.alpnProtocol !== CONTROL_PROTOCOL || socket.getCipher().name !== transport.ciphers) return socket.destroy();
+      if (socket.alpnProtocol !== protocol || socket.getCipher().name !== transport.ciphers) return socket.destroy();
       authenticated = true;
     });
     socket.on("data", chunk => {
@@ -121,14 +136,16 @@ export function manageHub(path: string, admin: string, action: HubAction): Promi
       else text += chunk.toString("utf8");
     });
     socket.once("end", () => {
+      if (!authenticated) return;
       try {
-        const reply: ControlReply = JSON.parse(text);
+        const reply = JSON.parse(text);
         if (reply.error) reject(new Error(reply.error));
         else resolve(reply);
       } catch { /* close handles missing or invalid responses */ }
     });
     socket.once("close", () => {
       clearTimeout(timer);
+      if (protocol === INFO_PROTOCOL) return reject(new Error("hub details unavailable"));
       // Never replay a command after authentication: it may already have run.
       reject(authenticated ? new Error("hub response lost; check /web hub status before retrying")
         : new ManagementAuthError("background hub authentication failed; check the management key or use the dedicated hub terminal"));
