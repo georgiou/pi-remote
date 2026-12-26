@@ -8,6 +8,7 @@ See the [user guide](../README.md) for current features, [upgrade guide](UPGRADI
 - `/web hub status` no longer prompts. Connected agents see addresses and an agent count. Use `/web hub login` to authenticate another managing terminal for the lifetime of that pi process.
 - Standalone login works without browser storage. Both modes prevent framing and caching, and idle agents no longer run a heartbeat timer.
 - Use pi's package commands instead of `make install` and `make uninstall`. See [switching from a manual copy](UPGRADING.md#switch-from-a-manual-copy).
+- `npm pack` now compiles the [detached worker](DESIGN.md#worker-packaging) for `node_modules`. Git installations remain build-free.
 
 ## Open work
 
@@ -17,11 +18,11 @@ These are candidates, not release commitments.
 - **Extension compatibility:** Investigate documented visualization formats. Render supported data with safe browser primitives, without executing extension markup or requiring a pi-remote API.
 - **Images:** Investigate explicit opt-in upload and display with size limits and a privacy review. Keep image stripping as the default.
 - **Verification:** Exercise worker replacement after a real Homebrew Node upgrade and check the mobile UI on a real device.
-- **Distribution:** Prepare gallery screenshots. Before offering npm installation, address Node's restriction on directly running TypeScript under `node_modules` in the detached worker.
+- **Distribution:** Prepare gallery screenshots and decide when to publish to npm.
 
 ## Out of scope
 
 - A terminal emulator, saved-session browser or remote execution service. Each agent exposes only its own live session.
 - Per-user accounts, a general reverse proxy, or managing network forwarding from pi-remote.
-- A separate hub installation, database, required build step, frontend framework or runtime npm dependencies.
+- A separate hub installation, database, install-time build, frontend framework or runtime npm dependencies.
 - An extension SDK, browser access to pi's event bus or arbitrary extension-supplied JavaScript, HTML or SVG.

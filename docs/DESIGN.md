@@ -20,7 +20,7 @@ Dashboard:  browser ── HTTP + SSE ──► HubServer
                          pi + HubLink ──┘   └── HubLink + pi
 ```
 
-The extension subscribes to native pi events and uses pi's input queue, not terminal emulation, a subprocess running another session or a session-file watcher. The browser uses HTTP requests for actions and server-sent events (SSE) for updates. No runtime npm dependencies, build step or database are required.
+The extension subscribes to native pi events and uses pi's input queue, not terminal emulation, a subprocess running another session or a session-file watcher. The browser uses HTTP requests for actions and server-sent events (SSE) for updates. No runtime npm dependencies, installation build step or database are required.
 
 In hub mode only the hub listens on TCP. Each agent initiates a private connection and serves a fixed set of HTTP/2 operations back over it. The hub never accepts a destination from an agent or browser. See §5.4 for routing and authentication.
 
@@ -36,6 +36,12 @@ In hub mode only the hub listens on TCP. Each agent initiates a private connecti
 | `extensions/hub.ts` | Dashboard HTTP server, agent links, pairing, management authentication and reconnects. |
 | `extensions/background.ts`, `extensions/hub-worker.ts` | Launch, control and replace an independent Node worker. |
 | `web/index.html` | Self-contained browser application. `onMsg` consumes the events in §5.2. |
+
+### Worker packaging
+
+Pi loads `extensions/pi-remote.ts` in both layouts. The detached worker runs in Node without pi or jiti. In Git checkouts the launcher prefers `extensions/hub-worker.ts`, even if a local build left `dist/` behind. Node will not strip TypeScript under `node_modules`, so `npm pack` substitutes `dist/hub-worker.js` for the worker entry only.
+
+The `prepack` hook runs [scripts/build-worker.mjs](../scripts/build-worker.mjs) with the development TypeScript compiler. It follows the worker's imports, rewrites relative `.ts` imports to `.js` and marks `dist/` as ESM. Both layouts resolve `../web/index.html` from the module and restart from the running worker's own filename. Neither installation runs a compiler.
 
 ### Commands and configuration
 

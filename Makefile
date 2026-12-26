@@ -25,5 +25,5 @@ check: ## Syntax-check the web JS (extract <script> from index.html + node --che
 		test -n "$$js" && printf '%s\n' "$$js" | node --check
 	@echo "web JS syntax OK"
 
-e2e: ## Isolated pi TUI: auth, session handoff and browser commands (requires tmux)
+e2e: ## Pack and install offline; test standalone and hub in the pi TUI (requires tmux)
 	npx jiti test/e2e.ts

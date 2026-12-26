@@ -14,8 +14,14 @@
     "pi-package"
   ],
   "license": "MIT",
+  "scripts": {
+    "prepack": "node scripts/build-worker.mjs"
+  },
   "files": [
     "extensions/*.ts",
+    "!extensions/hub-worker.ts",
+    "dist/*.js",
+    "dist/package.json",
     "web/index.html",
     "docs/UPGRADING.md"
   ],

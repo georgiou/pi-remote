@@ -12,7 +12,7 @@ Run this in a shell in the environment where you use pi:
 pi install git:github.com/georgiou/pi-remote
 ```
 
-Restart pi or run `/reload` in an existing session. Use `pi list` in your shell to confirm the installation. No separate hub package or service is needed.
+Restart pi or run `/reload` in an existing session. Use `pi list` in your shell to confirm the installation. No build step, separate hub package or service is needed.
 
 Requires pi 1.10.0 or newer in the 1.x series. The hub uses Unix sockets and requires Node.js 22.19+.
 
@@ -215,11 +215,11 @@ Use the generator above for each management and pairing key. Never share the man
 
 ## Troubleshooting
 
-- **Background hub won't start:** Check `node -v`. The launcher checks `PI_REMOTE_NODE`, then looks for `node` on pi's `PATH`, then tries pi's own executable. To select a specific Node installation, run `PI_REMOTE_NODE="$(command -v node)" pi`. Use the Git install above rather than a package under `node_modules`.
+- **Background hub won't start:** Check `node -v`. The launcher checks `PI_REMOTE_NODE`, then looks for `node` on pi's `PATH`, then tries pi's own executable. To select a specific Node installation, run `PI_REMOTE_NODE="$(command -v node)" pi`. If installing under `node_modules`, use a tarball built with `npm pack`, not a copy of the Git source. Node can't run the TypeScript worker directly there.
 - **Port already in use:** Stop the other listener or launch with `pi --web --web-port 4174`.
 - **Pairing limit:** A hub holds 64 keys. At capacity it reuses slots from disconnected local agents first. Active, newly issued and manual keys are protected. Use `/web hub pairs` and `/web hub revoke <id>` to free unused manual slots.
 - **Pairing fails:** Check the pairing policy and socket directory. Local mode needs `join.sock` as well as `hub.sock`. In manual mode, use a fresh agent key. Never remove either socket unless you've verified that no hub is running.
-- **Lost the management key:** Use `/web hub status` in the launching terminal or another pi process where you ran `/web hub login`. Otherwise, identify and verify the correct `extensions/hub-worker.ts` process before sending it `SIGTERM`. Start a new hub and pair the agents again.
+- **Lost the management key:** Use `/web hub status` in the launching terminal or another pi process where you ran `/web hub login`. Otherwise, verify the correct worker process before sending it `SIGTERM` (`extensions/hub-worker.ts` for Git installs, `dist/hub-worker.js` for packed installs). Start a new hub and pair the agents again.
 
 ## Update or uninstall
 

@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { manageHub } from "../extensions/background.ts";
 import { checkHeaders, sseFrames } from "./http.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pir-e2e-"));
@@ -14,12 +15,14 @@ const agent = join(dir, "agent");
 const extensions = join(agent, "extensions");
 const ready = join(dir, "session-ready");
 const token = randomBytes(16).toString("hex");
+const admin = randomBytes(32).toString("base64url");
+const socket = join(agent, "remote/hub.sock");
 const pi = process.env.PI || resolve("node_modules/.bin/pi");
 
 // Do not reuse the user's tmux server, environment, pi home or credentials.
 function tmux(...args: string[]) {
   return execFileSync("tmux", ["-f", "/dev/null", "-S", join(dir, "tmux.sock"), ...args], {
-    env: { HOME: dir, PATH: process.env.PATH, LANG: "en_US.UTF-8", TERM: "xterm-256color" },
+    env: { HOME: dir, PATH: process.env.PATH, LANG: "en_US.UTF-8", TERM: "xterm-256color", PI_REMOTE_HUB_ADMIN: admin },
     encoding: "utf8", stdio: "pipe", timeout: 5000,
   });
 }
@@ -27,22 +30,40 @@ process.once("exit", () => {
   try { tmux("kill-server"); } catch { /* already stopped */ }
   rmSync(dir, { recursive: true, force: true });
 });
-process.once("SIGINT", () => process.exit(130));
-process.once("SIGTERM", () => process.exit(143));
+// The worker outlives tmux. Stop it even on a failed assertion or interruption.
+async function stopWorker() {
+  if (existsSync(socket)) await manageHub(socket, admin, "stop");
+}
+process.once("SIGINT", () => void stopWorker().finally(() => process.exit(130)));
+process.once("SIGTERM", () => void stopWorker().finally(() => process.exit(143)));
 
 function fixture(port: number) {
-  const [pack] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], { encoding: "utf8" }));
+  const env = { HOME: dir, PATH: process.env.PATH };
+  const [pack] = JSON.parse(execFileSync("npm", ["pack", "--offline", "--json", "--pack-destination", dir], {
+    env, encoding: "utf8",
+  }));
   const files: string[] = pack.files.map((file: { path: string }) => file.path);
-  for (const required of ["package.json", "LICENSE", "README.md", "docs/UPGRADING.md", "web/index.html", "extensions/hub-worker.ts"]) {
+  for (const required of ["package.json", "LICENSE", "README.md", "docs/UPGRADING.md", "web/index.html",
+    "extensions/pi-remote.ts", "dist/hub-worker.js", "dist/package.json"]) {
     assert(files.includes(required), `missing from package: ${required}`);
   }
+  const excluded = ["AGENTS.md", "Makefile", "extensions/hub-worker.ts", "dist/pi-remote.js"];
   for (const path of files) {
-    assert(!/^(test\/|\.github\/|AGENTS\.md$|Makefile$)/.test(path), `unexpected package file: ${path}`);
-    cpSync(path, join(extensions, "pi-remote", path));
+    assert(!excluded.includes(path) && !/^(test|scripts|\.github)\//.test(path), `unexpected package file: ${path}`);
   }
+  // Match pi's managed npm layout and peer policy, without registry access or install hooks.
+  const npm = join(agent, "npm");
+  mkdirSync(npm, { recursive: true });
+  writeFileSync(join(npm, "package.json"), JSON.stringify({ name: "pi-extensions", private: true }));
+  execFileSync("npm", ["install", join(dir, pack.filename), "--offline", "--ignore-scripts",
+    "--legacy-peer-deps", "--no-audit", "--no-fund"], { cwd: npm, env });
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: [`npm:pi-remote@${pack.version}`] }));
+  mkdirSync(extensions);
   mkdirSync(join(dir, ".pi"));
   writeFileSync(join(dir, ".pi/pi-remote.json"), JSON.stringify({ port, bind: "::1", token: "ignored-project-token" }));
-  writeFileSync(join(extensions, "pi-remote.json"), JSON.stringify({ bind: "127.0.0.1", token, hub: { autoStart: "never" } }));
+  writeFileSync(join(extensions, "pi-remote.json"), JSON.stringify({
+    bind: "127.0.0.1", token, hub: { autoStart: "never", bind: "127.0.0.1", port },
+  }));
   writeFileSync(join(extensions, "pir-test.ts"), `
     import { writeFileSync } from "node:fs";
     export default pi => {
@@ -79,6 +100,41 @@ function freePort(port: number) {
       server.close(() => resolve(address.port));
     });
   });
+}
+
+async function packagedHub(port: number) {
+  tmux("send-keys", "/web hub start", "Enter");
+  await until("packaged worker startup", () => tmux("capture-pane", "-p").includes("connected to background hub"));
+  const { key } = await manageHub(socket, admin, "status");
+  assert(key && key !== admin);
+  const get = async (path: string, auth = true) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      headers: auth ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(res.status, auth ? 200 : 401, path);
+    return res;
+  };
+  async function dashboard() {
+    await (await get("/", false)).body?.cancel();
+    assert((await (await get("/")).text()).includes("<body data-hub>"));
+    let route: string | undefined;
+    await until("paired pi session", async () => {
+      const { sessions } = await (await get("/api/sessions")).json();
+      route = sessions[0]?.id;
+      return sessions.length === 1 && !!route;
+    });
+    const state = await (await get(`/s/${route}/api/state`)).json();
+    assert(state.viewId);
+    return { route, view: state.viewId };
+  }
+  const before = await dashboard();
+  tmux("send-keys", "/web hub restart", "Enter");
+  await until("packaged worker replacement", () => tmux("capture-pane", "-p").includes("background hub restarted"));
+  assert((await manageHub(socket, admin, "status")).key === key);
+  assert.deepEqual(await dashboard(), before, "restart preserves the agent route and session");
+  tmux("send-keys", "/web hub stop", "Enter");
+  await until("worker shutdown", () => !existsSync(socket) && freePort(port).then(() => true, () => false));
+  console.log("ok — npm worker startup, authenticated dashboard, pairing, restart and shutdown");
 }
 
 async function run() {
@@ -162,6 +218,7 @@ async function run() {
   tmux("send-keys", "/web status", "Enter");
   await until("stopped status", () => tmux("capture-pane", "-p").includes("pi-remote: not running"));
   console.log("ok — /web stop stays stopped across /new");
+  await packagedHub(port);
 }
 
-run().catch(err => { console.error(err); process.exitCode = 1; });
+run().finally(stopWorker).catch(err => { console.error(err); process.exitCode = 1; });

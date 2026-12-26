@@ -1,4 +1,4 @@
-/** Detached entry point. Node 22.19+ runs these erasable TS modules directly.
+/** Detached entry point. Node runs the TS source in Git or the JS in npm packs.
  * The parent sends only validated hub options over the inherited IPC channel. */
 import { fork } from "node:child_process";
 import { realpathSync } from "node:fs";

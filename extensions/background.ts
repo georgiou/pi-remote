@@ -1,6 +1,6 @@
 /** Launch and administer an independent Node hub. No pi runtime in the child. */
 import { fork } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { connect } from "node:tls";
 import { CONTROL_PROTOCOL, INFO_PROTOCOL, HubLink, hubPresent, newKey, transport, type HubAction, type HubServer } from "./hub.ts";
@@ -43,9 +43,14 @@ export async function launchHub(
   const admin = process.env.PI_REMOTE_HUB_ADMIN ?? newKey();
   let agent: RemoteServer | undefined;
   const execPath = hubNode();
-  const child = fork(join(__dirname, "hub-worker.ts"), {
+  // npm packs omit the TS entry. Always prefer source in a Git checkout,
+  // even if a previous local npm pack left a stale dist/ next to it.
+  const source = new URL("./hub-worker.ts", import.meta.url);
+  const worker = existsSync(source) ? source : new URL("../dist/hub-worker.js", import.meta.url);
+  if (!existsSync(worker)) throw new Error("background hub worker missing; reinstall pi-remote");
+  const child = fork(worker, {
     execPath,
-    cwd: __dirname, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
+    cwd: new URL(".", worker), detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
     // Never inherit pi's arguments, loader hooks, credentials or project env.
     execArgv: [], env: {},
   });
@@ -53,7 +58,7 @@ export async function launchHub(
     const pair = await new Promise<string>((resolve, reject) => {
       const failed = (reason: string) => {
         clearTimeout(timeout);
-        reject(new Error(`background hub failed: ${execPath}: ${reason}; try PI_REMOTE_NODE="$(command -v node)" pi with Node 22.19+ and a Git or copy install`));
+        reject(new Error(`background hub failed: ${execPath}: ${reason}; try PI_REMOTE_NODE="$(command -v node)" pi with Node 22.19+`));
       };
       const timeout = setTimeout(() => { child.kill(); failed("startup timed out"); }, 10_000);
       child.on("error", (err: NodeJS.ErrnoException) => failed(err.code ?? "spawn error"));
