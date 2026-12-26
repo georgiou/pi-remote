@@ -1052,11 +1052,11 @@ function addWebStatus({ text, urls }) {
   const block = document.createElement("div");
   block.className = "msg web-status";
   block.textContent = text;
-  for (const { base, label } of hub ? [] : urls) {
+  for (const { base } of hub ? [] : urls) {
     const row = document.createElement("div");
     row.className = "address";
     const address = document.createElement("code");
-    address.textContent = base + (label ? ` (${label})` : "");
+    address.textContent = base;
     const copy = document.createElement("button");
     copy.textContent = "Copy URL with token";
     copy.title = "Anyone with this URL can control pi";
@@ -1067,7 +1067,7 @@ function addWebStatus({ text, urls }) {
         await navigator.clipboard.writeText(url);
         toast("Private URL copied");
       } catch {
-        // Plain HTTP on a tailnet usually lacks the Clipboard API.
+        // Clipboard access can be unavailable outside secure contexts.
         window.prompt("Copy this private URL. Anyone with it can control pi:", url);
       }
     });

@@ -28,7 +28,6 @@ import type { HubLink } from "./hub.ts";
 import { customEntry, sanitizeMessage } from "./transcript.ts";
 import { watchSubagents, type Fleet } from "./subagents.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
@@ -68,11 +67,7 @@ export interface Bridge {
 export interface ServerOptions {
   /** Port to listen on (default 4173). On EADDRINUSE tries port+1 .. port+10 (all bound addresses together). */
   port?: number;
-  /**
-   * Bind address: ip literal (v4 or v6), "0.0.0.0", "::" (dual-stack, all
-   * interfaces), or "tailscale" (the Linux tailscale0 v4 + v6, both listened on).
-   * Default: loopback only (127.0.0.1 + ::1) — even when Tailscale is present.
-   */
+  /** IPv4 or IPv6 literal. Defaults to both loopbacks; hubs only accept loopback. */
   bind?: string;
   /** Fixed token (min 8 chars). A random one is generated per start if omitted. */
   token?: string;
@@ -84,39 +79,11 @@ export interface HubOptions extends ServerOptions {
 
 export interface ServerInfo {
   port: number;
-  /** Every address the server listens on (e.g. tailscale v4 + v6; loopback v4 + v6 by default). */
+  /** Every address the server listens on. */
   binds: string[];
   token: string;
-  /** Primary base URL (first bound address) without token, e.g. http://100.64.0.5:4173 */
+  /** Primary base URL without token, e.g. http://localhost:4173 */
   url: string;
-}
-
-export interface TailscaleIps {
-  /** Tailscale IPv4 on the `tailscale0` iface. */
-  v4?: string;
-  /** Global (non-link-local) Tailscale IPv6 on the `tailscale0` iface. */
-  v6?: string;
-}
-
-/** Tailscale addresses on this machine, if any. Linux-only (the `tailscale0` interface). */
-export function detectTailscaleIps(): TailscaleIps {
-  return findTailscaleIps(networkInterfaces());
-}
-
-/**
- * Tailscale addresses: the `tailscale0` interface's IPv4 and global IPv6
- * (link-local excluded). The interface name is the whole signal — no range
- * matching needed. Pure over the map so it is unit-testable (exported).
- */
-export function findTailscaleIps(
-  ifaces: ReturnType<typeof networkInterfaces>,
-): TailscaleIps {
-  const out: TailscaleIps = {};
-  for (const n of ifaces["tailscale0"] ?? []) {
-    if (n.family === "IPv4") out.v4 ??= n.address;
-    else if (n.family === "IPv6" && !n.address.startsWith("fe80")) out.v6 ??= n.address;
-  }
-  return out;
 }
 
 /** Wrap an IPv6 literal in brackets for URL hosts; other hosts pass through. */
@@ -124,9 +91,19 @@ export function urlHost(addr: string): string {
   return addr.includes(":") ? `[${addr}]` : addr;
 }
 
-/** Both standalone and hub listeners are local-only unless explicitly configured. */
 export const DEFAULT_BINDS = ["127.0.0.1", "::1"] as const;
 export const DEFAULT_PORT = 4173;
+
+/** Validate the effective setting after CLI overrides, before replacing a listener. */
+export function resolveBind(bind: string | undefined, mode: "standalone" | "hub"): string | undefined {
+  if (bind === undefined || bind === "127.0.0.1" || bind === "::1") return bind;
+  if (bind === "tailscale") {
+    throw new Error('The "tailscale" bind was removed. Use 127.0.0.1 with Tailscale Serve on the host.');
+  }
+  if (mode === "hub") throw new Error("hub bind must be loopback (127.0.0.1 or ::1)");
+  if (!isIP(bind)) throw new Error("bind must be an IPv4 or IPv6 address");
+  return bind;
+}
 
 /** Coerce a configured/supplied port to a valid positive int port, or undefined. */
 export function normalizePort(p: unknown): number | undefined {
@@ -307,7 +284,7 @@ export function loadHtml(): string {
 
 export class RemoteServer {
   readonly info: ServerInfo;
-  /** One http server per bound address (dual-stack tailscale / loopback). */
+  /** One HTTP server per bound address. */
   private httpServers: Server[] = [];
   private clients = new Map<ServerResponse, { name: string | null; slowWrites: number }>();
   private bridge?: Bridge;
@@ -381,24 +358,10 @@ export class RemoteServer {
   constructor(bridge: Bridge, opts: ServerOptions = {}, hub?: HubLink) {
     this.bridge = bridge;
     this.hub = hub;
-    let binds: string[];
-    if (opts.bind === "tailscale") {
-      // Listen on every tailnet family present (v4 first: most tailnet
-      // clients can route it). Falls back to loopback when undetected.
-      const ts = detectTailscaleIps();
-      binds = [ts.v4, ts.v6].filter((x): x is string => x !== undefined);
-      if (binds.length === 0) binds = ["127.0.0.1"];
-    } else if (opts.bind) {
-      if (!isIP(opts.bind)) throw new Error("bind must be an IPv4 or IPv6 address or tailscale");
-      binds = [opts.bind];
-    } else {
-      // Loopback by default — even when Tailscale is present. Tailnet
-      // exposure is opt-in ("tailscale", an explicit IP, or 0.0.0.0/::).
-      binds = [...DEFAULT_BINDS];
-    }
+    const bind = resolveBind(opts.bind, "standalone");
     this.info = {
       port: normalizePort(opts.port) ?? DEFAULT_PORT,
-      binds,
+      binds: bind ? [bind] : [...DEFAULT_BINDS],
       token:
         opts.token && opts.token.length >= 8
           ? opts.token

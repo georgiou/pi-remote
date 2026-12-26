@@ -7,7 +7,7 @@ import * as h2 from "node:http2";
 import { basename, dirname, join } from "node:path";
 import * as net from "node:net";
 import * as tls from "node:tls";
-import { DEFAULT_BINDS, DEFAULT_PORT, detectTailscaleIps, loadHtml, readBody, readConfigFile, urlHost, type HubOptions } from "./server.ts";
+import { DEFAULT_BINDS, DEFAULT_PORT, loadHtml, readBody, readConfigFile, resolveBind, urlHost, type HubOptions } from "./server.ts";
 
 // Bind only a private filesystem socket, never an abstract socket or a TCP
 // fallback. Node can silently truncate long Unix socket paths on some systems.
@@ -317,12 +317,6 @@ function fail(res: http.ServerResponse, status: number): void {
   else res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: http.STATUS_CODES[status] }));
 }
 
-// Validate without probing the network so /web config also works offline.
-export function resolveHubBind(bind?: string) {
-  if (bind === undefined || bind === "tailscale" || bind === "127.0.0.1" || bind === "::1") return bind;
-  throw new Error("hub bind must be loopback (127.0.0.1 or ::1) or tailscale");
-}
-
 // A fixed key must work as both a Basic password and a Bearer credential.
 // Never echo a rejected credential, or treat a blank setting as opt-out.
 export function resolveHubToken(token?: string): string | undefined {
@@ -330,18 +324,6 @@ export function resolveHubToken(token?: string): string | undefined {
     throw new Error("hub.token must contain 8–256 printable ASCII characters without spaces");
   }
   return token;
-}
-
-// Unlike standalone mode, a hub must not fall back to another address.
-export function hubBinds(bind?: string, detect = detectTailscaleIps): string[] {
-  const target = resolveHubBind(bind);
-  if (target === undefined) return [...DEFAULT_BINDS];
-  if (target !== "tailscale") return [target];
-  const addresses = Object.values(detect());
-  if (!addresses.length) {
-    throw new Error("no Tailscale address on tailscale0; start Tailscale or use --web-bind 127.0.0.1 for a local-only hub");
-  }
-  return addresses;
 }
 
 export class HubServer {
@@ -378,7 +360,8 @@ export class HubServer {
       this.admin = admin;
     }
     this.port = opts.port ?? DEFAULT_PORT;
-    this.binds = hubBinds(opts.bind);
+    const bind = resolveBind(opts.bind, "hub");
+    this.binds = bind ? [bind] : [...DEFAULT_BINDS];
     this.urls = this.binds.map(b => `http://${urlHost(b)}:${this.port}/`);
     for (const key of pairs) this.pair(key);
   }

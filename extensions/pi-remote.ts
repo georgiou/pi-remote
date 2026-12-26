@@ -6,15 +6,15 @@
  */
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { DEFAULT_PAIRING, HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, resolveHubBind, resolveHubToken, type HubAction } from "./hub.ts";
+import { DEFAULT_PAIRING, HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, resolveHubToken, type HubAction } from "./hub.ts";
 import { launchHub, manageHub, ManagementAuthError } from "./background.ts";
 import { sanitizeMessage, toolArguments } from "./transcript.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  DEFAULT_BINDS, DEFAULT_PORT, RemoteServer, detectTailscaleIps, loadConfig, normalizePort, readConfigFile,
-  safe, urlHost, type Bridge, type HubOptions, type ServerInfo, type ServerOptions,
+  DEFAULT_BINDS, DEFAULT_PORT, RemoteServer, loadConfig, normalizePort, readConfigFile, resolveBind,
+  safe, urlHost, type Bridge, type HubOptions, type ServerOptions,
 } from "./server.ts";
 
 const globalConfigPath = () => join(getAgentDir(), "extensions", "pi-remote.json");
@@ -79,24 +79,12 @@ function announce(ctx: ExtensionContext, server: Service): void {
   note(ctx, `pi-remote started — :${server.info.port} (URL: /web status)`);
 }
 
-function displayUrls(info: ServerInfo) {
-  const urls: { base: string; label?: string }[] = info.binds.map((b, i) => ({
-    base: i === 0 ? info.url : `http://${urlHost(b)}:${info.port}`,
-  }));
-  if (info.binds.every((b) => b === "0.0.0.0" || b === "::")) {
-    const ts = detectTailscaleIps();
-    if (ts.v4) urls.unshift({ base: `http://${urlHost(ts.v4)}:${info.port}`, label: "tailscale" });
-    if (ts.v6) urls.unshift({ base: `http://${urlHost(ts.v6)}:${info.port}`, label: "tailscale v6" });
-  }
-  return urls;
-}
-
 export default function (pi: ExtensionAPI) {
   let server: Service | undefined;
   // Never persist management credentials in the shared agent directory.
   let admin: string | undefined;
   pi.registerFlag("web-hub-server", {
-    description: "pi-remote: run an authenticated dashboard on loopback by default (agents use Unix sockets)",
+    description: "pi-remote: run an authenticated loopback dashboard (agents use Unix sockets)",
     type: "boolean", default: false,
   });
   pi.registerFlag("web", {
@@ -107,7 +95,7 @@ export default function (pi: ExtensionAPI) {
   // Leave these unset so bare --web respects config before server defaults.
   pi.registerFlag("web-port", { description: "pi-remote: port (default 4173)", type: "string" });
   pi.registerFlag("web-bind", {
-    description: "pi-remote: bind address (IPv4, IPv6 or tailscale; default: loopback)",
+    description: "pi-remote: IPv4 or IPv6 bind address (default: both loopbacks; hub: 127.0.0.1 or ::1 only)",
     type: "string",
   });
 
@@ -139,7 +127,7 @@ export default function (pi: ExtensionAPI) {
     return {
       token,
       tokenSource: envToken !== undefined ? "environment" : token ? "global" : "default",
-      bind: resolveHubBind(flags.bind ?? cfg?.bind),
+      bind: resolveBind(flags.bind ?? cfg?.bind, "hub"),
       port: flags.port ?? cfg?.port ?? DEFAULT_PORT,
       bindSource: flags.bind ? "flag" : cfg?.bind ? "global" : "default",
       portSource: flags.port ? "flag" : cfg?.port ? "global" : "default",
@@ -361,11 +349,11 @@ export default function (pi: ExtensionAPI) {
     }
     const info = server.info;
     const text = `pi-remote: running — ${info.binds.join(" + ")} :${info.port}`;
-    const urls = displayUrls(info);
+    const urls = info.binds.map((b, i) => ({ base: i === 0 ? info.url : `http://${urlHost(b)}:${info.port}` }));
     // Only the terminal gets the secret. Tabs already have their own token.
     server.forward({ type: "web_status", text, urls });
     const suffix = `/?t=${encodeURIComponent(info.token)}`;
-    const links = urls.map(({ base, label }) => base + suffix + (label ? ` (${label})` : ""));
+    const links = urls.map(({ base }) => base + suffix);
     note(ctx, [text, ...links].join("\n"));
   }
 
@@ -398,7 +386,7 @@ export default function (pi: ExtensionAPI) {
     const flags = overrides();
     const port = flags.port ?? p?.value.port ?? g.value.port ?? DEFAULT_PORT;
     const portSource = flags.port ? "flag" : p?.value.port ? "project" : g.value.port ? "global" : "default";
-    const bind = flags.bind ?? g.value.bind ?? DEFAULT_BINDS.join(" + ");
+    const bind = resolveBind(flags.bind ?? g.value.bind, "standalone") ?? DEFAULT_BINDS.join(" + ");
     const bindSource = flags.bind ? "flag" : g.value.bind ? "global" : "default";
     const status = (file: typeof g) => file.missing ? "missing" : file.error ? `parse error: ${file.error}` : "read";
     lines.push(
@@ -441,7 +429,7 @@ export default function (pi: ExtensionAPI) {
       case "config":
         return showConfig(ctx);
       case "bind":
-        if (rest.length !== 1) return note(ctx, "usage: /web bind <IPv4 | IPv6 | tailscale>", "warning");
+        if (rest.length !== 1) return note(ctx, "usage: /web bind <IPv4 | IPv6>", "warning");
         return start(ctx, "standalone", rest[0]);
       default:
         note(ctx, `usage: ${webUsage}`, "warning");

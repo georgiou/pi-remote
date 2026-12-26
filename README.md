@@ -103,17 +103,34 @@ If you use [pi-subagents](https://github.com/nicobailon/pi-subagents) with its v
 
 ## Tailscale access
 
-For access from another device on your tailnet, run this in a shell on the machine hosting pi:
+On **Linux and macOS**, keep pi-remote on loopback and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on the host for private HTTPS access. Use **Serve**, not **Funnel**, which makes a service public. You don't need to open the application ports to your LAN.
+
+1. Leave `hub.bind` unset or set it to `"127.0.0.1"`. Start the hub with `/web hub start`. Check `/web hub status` for `127.0.0.1` and the actual port (default `4173`).
+2. On the machine running pi, check `tailscale serve status` for existing rules. If HTTPS port `8443` is free, run:
+
+   ```sh
+   tailscale serve --https=8443 http://127.0.0.1:4173
+   ```
+
+   Substitute your actual local port. On Linux you may need `sudo`; on macOS see [CLI setup](https://tailscale.com/docs/reference/tailscale-cli#macos). Follow any prompt to enable HTTPS.
+3. Open the **HTTPS URL printed by Serve** on another device allowed by your tailnet policy. Sign in as **`pi`** with the **network key** from `/web hub status`, not the management key. For a dedicated hub, use `/web status` instead.
+
+**Standalone:** Use `/web standalone` with the default loopback bind and check `/web status` first. Standalone may choose a higher port if the requested one is busy. Forward the actual port and enter the standalone token at the HTTPS page's prompt. Never put credentials in the Serve command.
+
+### Persistent forwarding
+
+The command above stops forwarding on Ctrl+C. For persistent access, choose a dedicated `hub.port` that no other service uses. If changing ports, stop and start the hub and check `/web hub status` before forwarding. For example, for a hub listening on `127.0.0.1:46173`:
 
 ```sh
-pi --web --web-bind tailscale
+tailscale serve --bg --https=8443 http://127.0.0.1:46173
+tailscale serve status
 ```
 
-Choose standalone or a background hub. Use `/web status` for the standalone link or `/web hub status` for the dashboard address and login. If you're joining an existing hub, change the bind setting on the hub itself instead.
+**This rule survives reboots and stays active when pi-remote stops.** Another program listening on that port would be exposed to the same tailnet clients. pi-remote never manages Serve rules. To remove just this forwarding rule:
 
-Automatic detection uses the Linux `tailscale0` interface. An explicitly configured Tailscale hub won't start if it can't find an address there. On macOS, use loopback with an SSH tunnel, or use `/web bind <ip>` with your specific Tailscale IP in standalone mode.
-
-HTTP Basic authentication doesn't encrypt traffic. Keep the dashboard on loopback, an SSH tunnel or Tailscale. Avoid wildcard addresses such as `0.0.0.0` and `::`, which can expose standalone sessions to your LAN. The hub rejects wildcard and LAN binds.
+```sh
+tailscale serve --bg --https=8443 off
+```
 
 ## Configuration
 
@@ -147,11 +164,11 @@ Use `/web standalone` to bypass discovery regardless of this setting. Running pl
 
 | Setting | Standalone | Hub |
 |---|---|---|
-| Address | `bind`: specific IPv4 or IPv6 address, or `tailscale` | `hub.bind`: `127.0.0.1`, `::1` or `tailscale` |
+| Address | `bind`: IPv4 or IPv6 literal | `hub.bind`: `127.0.0.1` or `::1` only |
 | Port | `port`: tries up to 10 higher ports if busy | `hub.port`: uses exactly the configured port |
 | Fixed login | `token`: standalone URL token | `hub.token`: browser password for all paired agents |
 
-Omit `bind` for both loopback addresses. The hub never inherits top-level settings. `--web-bind` and `--web-port` override the corresponding settings at launch. A trusted project's `.pi/pi-remote.json` can change **only the standalone port**.
+Omit `bind` for both loopback addresses. Avoid standalone wildcards (`0.0.0.0` and `::`), which can expose the session to your LAN over unencrypted HTTP. The hub never inherits top-level settings. `--web-bind` and `--web-port` override the corresponding settings at launch. A trusted project's `.pi/pi-remote.json` can change **only the standalone port**.
 
 ### Apply new settings
 
@@ -196,7 +213,7 @@ Use the generator above for each management and pairing key. Never share the man
 
 ## Update or uninstall
 
-If you're updating an older hub, [check the upgrade guide](docs/UPGRADING.md) **before restarting**. Otherwise, update from your shell:
+If you used `bind: "tailscale"` or are updating an older hub, [check the upgrade guide](docs/UPGRADING.md) **before restarting**. Otherwise, update from your shell:
 
 ```sh
 pi update git:github.com/georgiou/pi-remote

@@ -2,6 +2,10 @@
 
 See the [user guide](../README.md) for current features, [upgrade guide](UPGRADING.md) for migrations, [design](DESIGN.md) for the protocol and [contributor guide](../AGENTS.md) for verification. Release history lives in Git tags.
 
+## Unreleased
+
+- Hubs now listen only on loopback. Use [Tailscale Serve](../README.md#tailscale-access) on Linux or macOS. Existing `tailscale` binds require [migration](UPGRADING.md#migrate-from-direct-tailscale-binding).
+
 ## Open work
 
 These are candidates, not release commitments.

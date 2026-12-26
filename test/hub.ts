@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HubLink, HubServer, hubBinds, hubPresent, localPair, pairId } from "../extensions/hub.ts";
+import { HubLink, HubServer, hubPresent, localPair, pairId } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
 import { hubNode, launchHub, manageHub } from "../extensions/background.ts";
 
@@ -195,6 +195,14 @@ async function background() {
     owner.choose(2);
     assert.match(await owner.run("restart"), /cancelled/);
     assert.equal((await get(local, standaloneToken)).status, 200, "cancel keeps a working listener");
+    // Removed bind settings must fail before any mode change or worker launch.
+    assert.match(await owner.run("bind tailscale"), /Tailscale Serve/);
+    owner.flags["web-bind"] = "tailscale";
+    assert.match(await owner.run("standalone"), /Tailscale Serve/);
+    assert.match(await owner.run("hub start"), /Tailscale Serve/);
+    delete owner.flags["web-bind"];
+    assert(!existsSync(socket) && !existsSync(joinSocket));
+    assert.equal((await get(local, standaloneToken)).status, 200);
     assert.match(await owner.run("bind 192.0.2.123"), /EADDRNOTAVAIL/);
     assert.equal((await get(local, standaloneToken)).status, 200, "failed rebind restores the listener");
     configure("always", port + 2);
@@ -453,25 +461,24 @@ async function run() {
     assert.match(defaults, /hub\.port: 4173\s+\[default\]/);
     assert.match(defaults, /hub\.token: random per start\s+\[default\]/);
     configure({ bind: "tailscale" });
-    assert.match(await hub.run("config"), /hub\.bind: tailscale\s+\[global\]/);
+    assert.match(await hub.run("config"), /Tailscale Serve/);
+    assert.match(await hub.run("start"), /Tailscale Serve/);
+    assert(!existsSync(socket) && !existsSync(joinSocket));
+    // The worker also validates its options, including handoffs from older hubs.
+    assert.throws(() => new HubServer(socket, { bind: "tailscale" }), /Tailscale Serve/);
+    for (const bind of ["0.0.0.0", "::", "192.168.0.5", "100.64.0.7", "fd7a:115c:a1e0::7"]) {
+      assert.throws(() => new HubServer(socket, { bind }), /loopback/);
+    }
+    assert.deepEqual(new HubServer(socket, { bind: "127.0.0.1", port }).urls, [`${base}/`]);
+    assert.deepEqual(new HubServer(socket, { bind: "::1", port }).urls, [`http://[::1]:${port}/`]);
     configure({ port });
     await new Promise<void>((ok, reject) => canary.once("error", reject).listen(port + 1, "127.0.0.1", ok));
-    // Tailscale is always opt-in, even on a host with both tailnet addresses.
-    const tailnet = () => ({ v4: "100.64.0.7", v6: "fd7a:115c:a1e0::7" });
-    assert.deepEqual(hubBinds(undefined, tailnet), ["127.0.0.1", "::1"]);
-    assert.deepEqual(hubBinds(undefined, () => ({})), ["127.0.0.1", "::1"]);
-    assert.deepEqual(hubBinds("tailscale", tailnet), ["100.64.0.7", "fd7a:115c:a1e0::7"]);
-    assert.throws(() => hubBinds("tailscale", () => ({})), /no Tailscale address/);
-    assert.deepEqual(hubBinds("127.0.0.1", tailnet), ["127.0.0.1"]);
-    assert.deepEqual(hubBinds("::1", tailnet), ["::1"]);
-    assert.throws(() => hubBinds("192.168.0.5", tailnet), /loopback/);
     assert.equal(hubPresent(socket), false);
     await hub.start();
     assert.equal(hubPresent(socket), true, hub.notes.join(" "));
     assert(hubPresent(joinSocket), "foreground hubs default to local pairing");
     assert.equal(lstatSync(socket).mode & 0o777, 0o600);
     assert.equal(lstatSync(join(agentDir, "remote")).mode & 0o777, 0o700);
-    assert.throws(() => new HubServer(socket, { bind: "0.0.0.0" }), /loopback/);
     await assert.rejects(new HubServer(socket, { bind: "127.0.0.1" }).start(), /already exists/);
     const key = (await hub.run("status")).split("Network key: ")[1];
     assert.equal(key.length, 43);
@@ -520,7 +527,9 @@ async function run() {
       assert.equal((await fetch(url)).status, 401);
       assert.equal((await fetch(url, { headers: auth })).status, 200);
     }
-    const html = await get("/", basic);
+    const proxy = { "tailscale-user-login": "reader@example.org", "x-forwarded-proto": "https" };
+    assert.equal((await get("/", proxy)).status, 401, "proxy headers never replace the dashboard login");
+    const html = await get("/", { ...proxy, ...basic });
     assert.equal(html.status, 200);
     const page = await html.text();
     assert(page.includes("<body data-hub>"));

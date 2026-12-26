@@ -12,7 +12,7 @@ import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { DEFAULT_PORT, RemoteServer, detectTailscaleIps, findTailscaleIps, loadConfig, normalizePort, readConfigFile, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
+import { DEFAULT_PORT, RemoteServer, loadConfig, normalizePort, readConfigFile, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 
 const BASE_PORT = 45123;
 
@@ -586,10 +586,6 @@ async function main() {
   assert.doesNotMatch(JSON.stringify(projected), /secret/);
   assert.match(JSON.stringify(projected), /visible.*placeholder/);
 
-  // --- unit: live detector returns {} or a CGNAT v4 (100.64.0.0/10)
-  const ts = detectTailscaleIps();
-  assert.equal(ts.v4 === undefined || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ts.v4), true);
-
   // --- unit: stripImages (content-array helper; non-arrays pass through)
   assert.equal(stripImages("plain text"), "plain text");
   assert.deepEqual(
@@ -597,24 +593,9 @@ async function main() {
     [{ type: "text", text: "hi" }, { type: "image", mediaType: "image/png", placeholder: true }],
   );
 
-  // --- unit: findTailscaleIps (Linux tailscale0: v4 + global v6; link-local skipped)
-  assert.deepEqual(
-    findTailscaleIps({
-      tailscale0: [
-        { family: "IPv4", address: "100.75.1.2", internal: false },
-        { family: "IPv6", address: "fd7a:115c:a1e0::8001:2d60", internal: false },
-        { family: "IPv6", address: "fe80::d382:e05e:c009:da93", internal: false },
-      ],
-    } as any),
-    { v4: "100.75.1.2", v6: "fd7a:115c:a1e0::8001:2d60" },
-  );
-  // only the tailscale0 iface counts; everything else is ignored
-  assert.deepEqual(findTailscaleIps({ utun4: [{ family: "IPv4", address: "100.90.0.9" }] } as any), {});
-  assert.deepEqual(findTailscaleIps({ eth0: [{ family: "IPv4", address: "100.64.3.7" }] } as any), {});
-  assert.deepEqual(findTailscaleIps({ tailscale1: [{ family: "IPv4", address: "100.90.0.9" }] } as any), {});
-  assert.deepEqual(findTailscaleIps({} as any), {});
-  assert.equal(urlHost("100.75.1.2"), "100.75.1.2");
-  assert.equal(urlHost("fd7a::1"), "[fd7a::1]");
+  // --- unit: URL hosts need brackets for IPv6 only
+  assert.equal(urlHost("127.0.0.1"), "127.0.0.1");
+  assert.equal(urlHost("::1"), "[::1]");
 
   // --- unit: normalizePort (single validation point shared by server + extension)
   assert.equal(normalizePort(4173), 4173);
@@ -643,7 +624,7 @@ async function main() {
   writeFileSync(globalCfg, JSON.stringify({ port: 4173, bind: "127.0.0.1", token: "globaltoken1" }));
   // no project file → global values
   assert.deepEqual(loadConfig({ global: globalCfg }), { port: 4173, bind: "127.0.0.1", token: "globaltoken1" });
-  writeFileSync(projectCfg, JSON.stringify({ port: 45990, bind: "tailscale", token: "projecttoken" }));
+  writeFileSync(projectCfg, JSON.stringify({ port: 45990, bind: "0.0.0.0", token: "projecttoken" }));
   assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
     port: 45990, bind: "127.0.0.1", token: "globaltoken1",
   });
@@ -661,7 +642,7 @@ async function main() {
 
   // Hub settings are global only, and do not override the standalone token.
   writeFileSync(globalCfg, JSON.stringify({ port: 4444, token: "standalone", hub: { bind: "::1", port: "4666", token: "hub-token", autoStart: "never" } }));
-  writeFileSync(projectCfg, JSON.stringify({ port: 4555, hub: { bind: "tailscale", port: 4777, token: "ignored-token", autoStart: "always" } }));
+  writeFileSync(projectCfg, JSON.stringify({ port: 4555, hub: { bind: "127.0.0.1", port: 4777, token: "ignored-token", autoStart: "always" } }));
   assert.deepEqual(loadConfig({ global: globalCfg, project: projectCfg }), {
     port: 4555, token: "standalone", hub: { bind: "::1", port: 4666, token: "hub-token", autoStart: "never" },
   });
@@ -689,6 +670,11 @@ async function main() {
   // --- server lifecycle
   const { bridge, calls, setIdle } = makeBridge();
   assert.throws(() => new RemoteServer(bridge, { bind: "not an IP" }), /bind must be/);
+  assert.throws(() => new RemoteServer(bridge, { bind: "tailscale" }), /127\.0\.0\.1.*Tailscale Serve/);
+  // Explicit IPs remain a standalone option. Don't actually expose a test listener.
+  for (const bind of ["192.0.2.1", "2001:db8::1", "0.0.0.0", "::"]) {
+    assert.deepEqual(new RemoteServer(bridge, { bind }).info.binds, [bind]);
+  }
   const server = new RemoteServer(bridge, { port: BASE_PORT, bind: "127.0.0.1" });
   const info = await server.start();
   assert.ok(server.isRunning);
@@ -1119,7 +1105,7 @@ async function main() {
   await s2.stop();
   assert.equal(s2.isRunning, false);
 
-  // default bind: loopback v4+v6 only — even when a Tailscale iface exists
+  // default bind: loopback v4+v6 only
   const sDefault = new RemoteServer(bridge, { port: BASE_PORT + 200 });
   assert.deepEqual(sDefault.info.binds, ["127.0.0.1", "::1"]);
   const infoD = await sDefault.start();
@@ -1130,21 +1116,6 @@ async function main() {
     200, "v6 loopback also reachable",
   );
   await sDefault.stop();
-
-  // "tailscale" bind: one server per detected tailnet address, same port
-  const sTs = new RemoteServer(bridge, { port: BASE_PORT + 220, bind: "tailscale" });
-  const detected = detectTailscaleIps();
-  const expected = [detected.v4, detected.v6].filter((x): x is string => x !== undefined);
-  const infoTs = await sTs.start();
-  assert.deepEqual(infoTs.binds, expected.length ? expected : ["127.0.0.1"]);
-  for (const b of infoTs.binds) {
-    assert.equal(
-      (await req(`http://${urlHost(b)}:${infoTs.port}`, "/api/state", { token: infoTs.token })).status,
-      200, `state reachable on ${b}`,
-    );
-  }
-  await sTs.stop();
-  assert.equal(sTs.isRunning, false);
 
   // IPv6 literal bind: single v6 server
   const s6 = new RemoteServer(bridge, { port: BASE_PORT + 230, bind: "::1" });

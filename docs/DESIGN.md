@@ -50,9 +50,9 @@ In hub mode only the hub listens on TCP. Each agent initiates a private connecti
 
 The global file is `<agent-dir>/extensions/pi-remote.json`. A trusted `<cwd>/.pi/pi-remote.json` can override **only** the standalone port. For the chosen mode, `--web-bind` and `--web-port` override individual settings at launch. An explicit `/web bind` takes precedence over the bind flag. The hub uses its own `hub` section, never the project's settings or the standalone bind, port or credentials.
 
-Both modes default to `127.0.0.1` and `::1` on port `4173`. Both also accept `tailscale`. Only standalone accepts other IPv4/IPv6 literals, including wildcards. Validate the effective settings before replacing a working listener. Standalone retries up to ten higher ports on `EADDRINUSE`, rolling back all partial binds so every address uses the same port. Hubs never change ports implicitly.
+Both modes default to `127.0.0.1` and `::1` on port `4173`. `resolveBind` accepts only these loopbacks for a hub; standalone also accepts explicit IPv4/IPv6 literals, including wildcards. Validate the effective settings before replacing a working listener. Standalone retries up to ten higher ports on `EADDRINUSE`, rolling back all partial binds so every address uses the same port. Hubs never change ports implicitly.
 
-The `tailscale` bind reads IPv4 and non-link-local IPv6 addresses from the Linux `tailscale0` interface. Without a detected address, a hub refuses to start and standalone falls back to IPv4 loopback. HTTP Basic authentication does not encrypt traffic; use a protected transport.
+For private remote access, [Tailscale Serve](../README.md#tailscale-access) can terminate HTTPS and forward to loopback. pi-remote doesn't detect interfaces, manage forwarding rules or trust proxy identity headers. A persistent rule can expose a different application that reuses the port.
 
 ### Browser state
 
@@ -130,7 +130,7 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
 | `compact` | `reason`, `usage?` | `session_compact` |
 | `input` | `source`, `streamingBehavior`, `preview` (≤120 characters) | pi input |
 | `command` | `text`, `source: "web"`, `result?` | Web command echo or `/name` result |
-| `web_status` | `text`, `urls: [{base, label?}]` | Token-free service status; paired agents send `urls: []` |
+| `web_status` | `text`, `urls: [{base}]` | Token-free service status; paired agents send `urls: []` |
 | `session_changed` | `reason` (new, resume, fork, reload, tree, sync), `snapshot` | Replacement or branch refresh |
 
 - **Clients.** Names are optional untrusted labels, not identities. Normalize whitespace, control and bidi characters, cap at 32 code points and render as text. The new client sees its count in `hello`; others get `clients`. Drop a client after three consecutive backpressured event writes, removing it before ending the response.

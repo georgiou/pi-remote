@@ -2,6 +2,15 @@
 
 For a routine update, follow [Update or uninstall](../README.md#update-or-uninstall). Check the exceptions below before restarting a running service. A pi `/reload` alone does **not** update the detached worker or replace an existing HTTP listener.
 
+## Migrate from direct Tailscale binding
+
+The `tailscale` bind supported through v0.7.0 has been removed. Keep pi-remote on loopback and use [Tailscale Serve](../README.md#tailscale-access) for remote HTTPS access.
+
+1. **Stop the old listener before quitting the managing terminal.** Use `/web hub stop` for a background hub or `/web stop` for standalone and dedicated listeners. `/web hub restart` would pass the retired bind to the replacement.
+2. Remove any `"tailscale"` value from `bind` and `hub.bind` in `~/.pi/agent/extensions/pi-remote.json`. Don't replace it with a wildcard. Remove `--web-bind tailscale` from launch commands.
+3. Update the package. Run `/reload` or relaunch pi if changing flags. Start the hub with `/web hub start` or `pi --web-hub-server`, or use `/web standalone` for one session.
+4. Confirm the loopback address and port with `/web hub status` (standalone or dedicated: `/web status`), then configure Serve. A standalone server may have chosen a higher port. For a hub, follow steps 2–3 under [Cold starts](#cold-starts) to reconnect agents.
+
 ## Upgrading a running hub
 
 **New hubs default to local pairing as of v0.7.0.** Any process with access to `remote/join.sock` can register an agent. If that's not appropriate, [configure manual pairing](../README.md#require-manual-pairing) before a cold start. Browser and management authentication are separate and still required.
