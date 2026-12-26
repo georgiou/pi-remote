@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
+      tag_object: ${{ steps.metadata.outputs.tag_object }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -26,8 +27,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: 22
+          node-version: '^22.19.0'  # Release scripts use import.meta.main.
       - name: Check release commit, version and notes
+        id: metadata
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             tag=$GITHUB_REF_NAME
@@ -35,6 +37,8 @@ jobs:
               echo 'Expected an annotated tag on a commit in main.' >&2
               exit 1
             fi
+            object=$(git rev-parse --verify "$GITHUB_REF")
+            echo "tag_object=$object" >> "$GITHUB_OUTPUT"
           else
             tag="v$(node -p 'require("./package.json").version')"
             if git show-ref --verify --quiet "refs/tags/$tag"; then
@@ -62,9 +66,11 @@ jobs:
     with:
       artifact: ${{ needs.prepare.outputs.artifact }}
 
-  # No checkout, dependency installation or package scripts in either write job.
-  npm:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.artifact != ''
+  # Neither write job checks out code, installs dependencies or runs package scripts.
+  stage:
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.prepare.outputs.artifact != '' && needs.prepare.outputs.tag_object != ''
     needs: [prepare, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -75,17 +81,49 @@ jobs:
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: 24
+          node-version: '^24.23.0'  # Bundles npm 11.21.3 with stage support.
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           path: release
-      - run: npm publish "./release/georgiou-pi-remote-${GITHUB_REF_NAME#v}.tgz" --access public --provenance --ignore-scripts
+      - name: Stage the tested tarball for maintainer approval
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          file="./release/georgiou-pi-remote-$version.tgz"
+          npm stage publish "$file" --access public --provenance --ignore-scripts
+          {
+            echo "### Review @georgiou/pi-remote@$version on npm"
+            echo 'Check [Staged Packages](https://www.npmjs.com/settings/georgiou/staged-packages) and approve with 2FA.'
+            echo 'If the wait times out, re-run only failed jobs after approval. Tested tarball (SHA-256):'
+            echo '```'
+            sha256sum "$file"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Wait without npm credentials, OIDC or repository write access. Retry this job, not stage.
+  wait-for-npm:
+    needs: [prepare, stage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '^22.19.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          path: release
+      - name: Wait for approval and compare the public npm tarball
+        run: node scripts/wait-for-npm.mjs "${GITHUB_REF_NAME#v}"
 
   github:
-    needs: [prepare, npm]
+    needs: [prepare, wait-for-npm]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -98,6 +136,12 @@ jobs:
       - name: Create GitHub Release with the published tarball
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.prepare.outputs.tag_object }}
         run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          if [[ -z "$TAG_OBJECT" || "$current" != "$TAG_OBJECT" ]]; then
+            echo 'Release tag changed while awaiting approval.' >&2
+            exit 1
+          fi
           gh release create "$GITHUB_REF_NAME" "./release/georgiou-pi-remote-${GITHUB_REF_NAME#v}.tgz" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "pi-remote $GITHUB_REF_NAME" --notes-file release/notes.md
