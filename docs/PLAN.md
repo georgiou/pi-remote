@@ -5,6 +5,7 @@ See the [user guide](../README.md) for current features, [upgrade guide](UPGRADI
 ## Unreleased
 
 - Hubs now listen only on loopback. Use [Tailscale Serve](../README.md#tailscale-access) on Linux or macOS. Existing `tailscale` binds require [migration](UPGRADING.md#migrate-from-direct-tailscale-binding).
+- Standalone login works without browser storage. Both modes prevent framing and caching.
 
 ## Open work
 

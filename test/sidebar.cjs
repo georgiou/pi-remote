@@ -1,19 +1,62 @@
 // Browser test: install Chromium once with `npx playwright install chromium`, then `make test-browser`.
-// Real UI with synthetic hub summaries and streams; never talks to pi or a model.
+// Real UI with synthetic standalone and hub streams; never talks to pi or a model.
 const { chromium } = require('playwright');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
-const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8').replace('<body>', '<body data-hub>');
+const standalone = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+const html = standalone.replace('<body>', '<body data-hub>');
 const sessions = ['Improve dashboard', 'Review authentication', 'Fix mobile navigation', 'Deploy preview', ''].map((name, i) => ({
   id: `00000000-0000-4000-8000-00000000000${i}`, name, cwd: '/work/' + ['pi-remote', 'pi-remote', 'website', 'infrastructure', 'website'][i],
   busy: i === 2, outcome: i === 3 ? 'error' : undefined,
   activity: Date.now() - i * 100000,
 }));
 
+async function checkTokenStorage(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 740 } });
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  page.setDefaultTimeout(4000);
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: standalone }));
+  await page.addInitScript(() => {
+    const mode = new URLSearchParams(location.search).get('storage');
+    if (mode === 'blocked') Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('Blocked', 'SecurityError'); } });
+    if (mode === 'full') Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+    window.EventSource = class extends EventTarget {
+      constructor(url) {
+        super();
+        window.streamToken = new URL(url, location.href).searchParams.get('t');
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('hello', { data: '{"entries":[]}' })));
+      }
+      close() {}
+    };
+  });
+  for (const mode of ['blocked', 'full', 'normal']) {
+    const clean = `http://localhost:4173/?storage=${mode}&name=phone#chat`;
+    await page.goto(clean.replace('?', '?t=test%2Btoken&'));
+    assert.equal(page.url(), clean, 'remove the token without losing other URL components');
+    assert.equal(await page.evaluate(() => window.streamToken), 'test+token');
+    await page.reload();
+    if (mode === 'normal') assert.equal(await page.evaluate(() => window.streamToken), 'test+token');
+    else {
+      await page.fill('#token-input', 'manual-token');
+      await page.click('#token-go');
+      assert.equal(await page.evaluate(() => window.streamToken), 'manual-token');
+      assert.equal(await page.inputValue('#token-input'), '');
+      assert(!await page.isVisible('#overlay'));
+    }
+    await page.waitForSelector('#input:enabled');
+    assert.equal(await page.evaluate(() => localStorage.length), 0);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log('ok — standalone token handling with blocked, full and available session storage');
+}
+
 async function test() {
   const browser = await chromium.launch();
   try {
+    await checkTokenStorage(browser);
     const page = await browser.newPage({ viewport: { width: 1220, height: 780 } });
     page.setDefaultTimeout(4000);
     const errors = [];

@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { HubLink, HubServer, hubPresent, localPair, pairId } from "../extensions/hub.ts";
 import piRemote from "../extensions/pi-remote.ts";
 import { hubNode, launchHub, manageHub } from "../extensions/background.ts";
+import { checkHeaders } from "./http.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pir-hub-"));
 const agentDir = process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
@@ -538,6 +539,7 @@ async function run() {
     assert.equal((await get("/", proxy)).status, 401, "proxy headers never replace the dashboard login");
     const html = await get("/", { ...proxy, ...basic });
     assert.equal(html.status, 200);
+    checkHeaders(html.headers);
     const page = await html.text();
     assert(page.includes("<body data-hub>"));
     assert(!page.includes(key));
@@ -580,7 +582,7 @@ async function run() {
       const response = await get(path, {}, method);
       assert.equal(response.status, 401, path);
       assert.match(response.headers.get("www-authenticate")!, /^Basic /);
-      assert.equal(response.headers.get("access-control-allow-origin"), null);
+      checkHeaders(response.headers);
     }
     assert.equal((await get(alpha + "/api/stop", basic, "POST")).status, 403, "reject simple browser writes");
     assert.equal((await get("/api/stop")).status, 404);
@@ -588,7 +590,9 @@ async function run() {
     assert.equal((await get(`${alpha}/api/proxy?url=${canaryURL}`)).status, 404);
     assert.equal((await get(`${alpha}/api/state?url=${canaryURL}`)).status, 200);
     assert.equal((await get(`${alpha}/api/stream`, auth, "HEAD")).status, 200);
-    const state = await (await get(alpha + "/api/state")).json();
+    const snapshot = await get(alpha + "/api/state");
+    checkHeaders(snapshot.headers);
+    const state = await snapshot.json();
     assert.equal(state.sessionId, "alpha");
     assert(!JSON.stringify(state).includes("private image bytes"));
     assert.equal((await post(beta + "/api/message", { text: "wrong target" }, state.viewId)).status, 412);
@@ -598,6 +602,7 @@ async function run() {
     assert.deepEqual(b.sent, []);
     const sse = await get(alpha + "/api/stream?name=tablet", basic);
     assert.match(sse.headers.get("content-type")!, /event-stream/);
+    checkHeaders(sse.headers, true);
     const reader = sse.body!.getReader();
     let frames = "";
     const readUntil = async (want: string) => {

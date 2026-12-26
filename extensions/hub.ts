@@ -8,7 +8,7 @@ import { basename, dirname, join } from "node:path";
 import * as net from "node:net";
 import * as tls from "node:tls";
 import { DEFAULT_BINDS, DEFAULT_PAIRING, DEFAULT_PORT, readConfigFile, resolveBind, resolveHubToken, type HubOptions } from "./config.ts";
-import { loadHtml, readBody, urlHost } from "./server.ts";
+import { loadHtml, readBody, setSecurityHeaders, SSE_HEADERS, urlHost } from "./server.ts";
 
 // Bind only a private filesystem socket, never an abstract socket or a TCP
 // fallback. Node can silently truncate long Unix socket paths on some systems.
@@ -604,11 +604,7 @@ export class HubServer {
   }
 
   private async serve(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    res.setHeader("cache-control", "no-store");
-    res.setHeader("referrer-policy", "no-referrer");
-    res.setHeader("x-content-type-options", "nosniff");
-    res.setHeader("x-frame-options", "DENY");
-    res.setHeader("cross-origin-resource-policy", "same-origin");
+    setSecurityHeaders(res);
     // Check BEFORE dispatch, including HTML, HEAD, unknown paths and loopback.
     if (!this.authorized(req.headers.authorization)) {
       res.setHeader("www-authenticate", 'Basic realm="pi-remote hub"');
@@ -660,7 +656,7 @@ export class HubServer {
       const status = headers[":status"] ?? 502;
       if (status < 200 || (status >= 300 && status < 400)) return stream.destroy();
       const sse = status === 200 && op === "stream" && req.method === "GET";
-      res.writeHead(status, { "content-type": sse ? "text/event-stream" : "application/json" });
+      res.writeHead(status, sse ? SSE_HEADERS : { "content-type": "application/json" });
       stream.pipe(res);
     });
     stream.end(body);

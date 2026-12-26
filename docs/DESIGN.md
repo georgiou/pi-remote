@@ -30,7 +30,7 @@ In hub mode only the hub listens on TCP. Each agent initiates a private connecti
 |---|---|
 | `extensions/pi-remote.ts` | Register flags and `/web`, resolve startup mode, attach the current session, coordinate replacements. |
 | `extensions/config.ts` | Parse settings, validate effective options and resolve precedence and sources for both startup and `/web config`. No pi runtime imports. |
-| `extensions/server.ts` | Standalone HTTP, authenticated operations for paired agents, history, snapshots and streams. |
+| `extensions/server.ts` | Standalone HTTP, shared security headers, authenticated operations for paired agents, history, snapshots and streams. |
 | `extensions/transcript.ts` | Project messages, tool inputs and displayed custom entries onto the browser schema. |
 | `extensions/subagents.ts` | Read-only integration with pi-subagents through its existing event-bus API. |
 | `extensions/hub.ts` | Dashboard HTTP server, agent links, pairing, management authentication and reconnects. |
@@ -57,7 +57,7 @@ For private remote access, [Tailscale Serve](../README.md#tailscale-access) can 
 
 ### Browser state
 
-- Standalone stores the URL token in `sessionStorage`, then removes `t` with `history.replaceState`. Missing or invalid tokens open a prompt. Hub pages use browser-managed Basic authentication and never read or store the network key.
+- Remove `t` from the address bar with `history.replaceState` before accessing storage. Standalone uses the URL token or prompts if no valid token is available. Remember it in `sessionStorage` for reloads when possible; blocked or full storage leaves it in page memory only. Hub pages use browser-managed Basic authentication and never read or store the network key.
 - The dashboard groups by working directory. Search, filters, pins and the Ctrl/⌘+K switcher operate on summaries. Navigation closes the prior stream, cancels outstanding work and ignores stale replies. Only the selected agent has a transcript stream.
 - Drafts and scroll positions live in the tab, keyed by route and session, not just session ID. A send acknowledgement clears only the submitted draft revision. Keep up to 64 drafts per agent and 128 inactive routes; evict scroll-only state first and confirm before discarding drafts under pressure. Scroll restoration loads at most ten older pages. Only preferences and up to 128 opaque pin IDs persist locally.
 - The renderer constructs DOM nodes, never HTML from messages or tool results. Final assistant text and individual fenced blocks can be copied on request. Thinking and tool filters hide rows without removing their state or changing the wire data. Each preference falls back to the older `pir-text-only` setting. Preserve follow mode or the first surviving visible content when toggling.
@@ -142,7 +142,9 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
 
 ### 5.3 HTTP API
 
-Only the standalone HTML shell is public. It contains no session data. Accept a standalone token via `?t=`, `Authorization: Bearer` or `x-pi-remote-token`. Use a configured token of at least eight characters or generate 16 random bytes per start. Compare equal-length buffers in constant time. No CORS; serve HTML with `no-store` and `no-referrer`.
+Only the standalone HTML shell is public. It contains no session data. Accept a standalone token via `?t=`, `Authorization: Bearer` or `x-pi-remote-token`. Use a configured token of at least eight characters or generate 16 random bytes per start. Compare equal-length buffers in constant time.
+
+Both modes set `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Resource-Policy: same-origin` on HTML, data and error responses. SSE also sets `no-transform`. Neither mode grants CORS access.
 
 | Route | Success | Additional errors |
 |---|---|---|

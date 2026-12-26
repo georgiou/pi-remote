@@ -93,7 +93,9 @@ If you prefer a dedicated foreground hub, run `pi --web-hub-server` in a separat
 - **Model:** Click the model name while idle to change the model or thinking level for this session only.
 - **Commands:** Type `/` for suggestions and press Tab to complete. `/name`, `/new` and `/fork` are available in the browser. Use the terminal for hub management and sharing changes.
 
-Up to five browser clients can view each agent at once. A disconnected tab retries automatically. If you restart a standalone server with a random token, get a fresh link with `/web status`.
+Up to five browser clients can view each agent at once. A disconnected tab retries automatically. Open pi-remote directly, not in an iframe.
+
+Standalone removes the token from the address bar and remembers it for reloads in the current tab. If browser storage is blocked or full, the page still works, but you may need to enter the token again after reloading. Get a fresh link with `/web status` after restarting a standalone server that uses a random token.
 
 ### Other pi extensions
 

@@ -363,13 +363,16 @@ let sidebar = null;
 const query = new URLSearchParams(location.search);
 const urlToken = hub ? "" : query.get("t") || "";
 const clientName = query.get("name");
-let token = hub ? "" : urlToken || sessionStorage.getItem("pir-token") || "";
+// Clean the address bar before touching storage, which may be blocked or full.
 if (query.has("t")) {
-  // Keep the token in sessionStorage only — strip it from the URL bar/history.
-  if (urlToken) setToken(urlToken);
   query.delete("t");
   const search = query.toString();
   try { history.replaceState(null, "", location.pathname + (search ? "?" + search : "") + location.hash); } catch { /* non-http context */ }
+}
+let token = "";
+if (urlToken) setToken(urlToken);
+else if (!hub) {
+  try { token = sessionStorage.getItem("pir-token") || ""; } catch { /* prompt instead */ }
 }
 let busy = false, connected = false, stopped = false, stopping = false, sending = false;
 let metaState = {};
@@ -401,7 +404,7 @@ let olderCursor = null, historyRequest = null;
 
 function setToken(t) {
   token = t;
-  if (t) sessionStorage.setItem("pir-token", t);
+  try { sessionStorage.setItem("pir-token", t); } catch { /* keep it in memory for this page */ }
 }
 function api(path, opts = {}) {
   return fetch(prefix + path, {
@@ -1817,6 +1820,7 @@ $("token-go").addEventListener("click", () => {
   const t = $("token-input").value.trim();
   if (!t) return;
   setToken(t);
+  $("token-input").value = "";
   $("overlay").hidden = true;
   stopped = false;
   connect();

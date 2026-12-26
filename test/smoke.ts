@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_PORT, hubSettings, normalizePort, readConfigFile, readHubConfig, standaloneSettings } from "../extensions/config.ts";
 import { RemoteServer, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
+import { checkHeaders, sseFrames } from "./http.ts";
 
 const BASE_PORT = 45123;
 
@@ -137,44 +138,6 @@ function waitFor(pred: () => boolean, ms: number): Promise<boolean> {
       }
     }, 5);
   });
-}
-
-/**
- * Stateful SSE frame reader: call nextFrame() repeatedly on one stream.
- * Buffers partial/coalesced chunks across calls; skips frames without data (retry, pings).
- */
-function sseFrames(res: Response) {
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  const nextFrame = async function (): Promise<{ event: string; data: any }> {
-    for (;;) {
-      const idx = buf.indexOf("\n\n");
-      if (idx !== -1) {
-        const frame = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        let event = "message";
-        let data: any = undefined;
-        for (const line of frame.split("\n")) {
-          if (line.startsWith("event: ")) event = line.slice(7);
-          else if (line.startsWith("data: ")) data = JSON.parse(line.slice(6));
-        }
-        if (data !== undefined) return { event, data };
-        continue; // control frame (retry / ping comment) — keep going
-      }
-      const { value, done } = await reader.read();
-      if (done) throw new Error("SSE stream closed before frame");
-      buf += decoder.decode(value, { stream: true });
-    }
-  };
-  const cancel = async () => {
-    try {
-      await reader.cancel();
-    } catch {
-      /* already closed */
-    }
-  };
-  return { next: nextFrame, cancel };
 }
 
 async function checkExtensions() {
@@ -695,11 +658,12 @@ async function main() {
   const home = await req(base, "/", { token: T, raw: true });
   assert.equal(home.status, 200);
   assert.match(home.body as string, /pi-remote/);
-  assert.equal(home.headers.get("referrer-policy"), "no-referrer");
-  assert.equal(home.headers.get("access-control-allow-origin"), null, "no CORS headers on static page");
+  checkHeaders(home.headers);
 
   // auth (missing token and wrong token both rejected)
-  assert.equal((await req(base, "/api/state", {})).status, 401);
+  const denied = await req(base, "/api/state");
+  assert.equal(denied.status, 401);
+  checkHeaders(denied.headers);
   assert.equal((await req(base, "/api/state", { token: "WRONGTOKEN123" })).status, 401);
   const state = await req(base, "/api/state", { token: T });
   assert.equal(state.status, 200);
@@ -718,7 +682,7 @@ async function main() {
     { type: "image", mediaType: "image/png", placeholder: true },
     "images stripped from custom entries",
   );
-  assert.equal(state.headers.get("access-control-allow-origin"), null, "no CORS headers on data routes");
+  checkHeaders(state.headers);
   assert.deepEqual(state.body.commands.filter((c: any) => c.source === "builtin").map((c: any) => c.name), ["name", "new", "fork"]);
   assert.deepEqual(state.body.commands.filter((c: any) => c.source !== "builtin"), [
     { name: "web", description: "pi-remote: /web [start|stop|…]", source: "extension" },
@@ -759,12 +723,13 @@ async function main() {
   const probe = await req(base, "/api/stream", { method: "HEAD", token: T });
   assert.equal(probe.status, 200);
   assert.equal(probe.body, "");
+  checkHeaders(probe.headers);
 
   // SSE: hello frame carries snapshot
   const streamRes = await fetch(`${base}/api/stream?t=${T}`, { headers: { accept: "text/event-stream" } });
   assert.equal(streamRes.status, 200);
   assert.match(streamRes.headers.get("content-type")!, /text\/event-stream/);
-  assert.equal(streamRes.headers.get("access-control-allow-origin"), null, "no CORS headers on SSE");
+  checkHeaders(streamRes.headers, true);
   const { next, cancel } = sseFrames(streamRes);
   const hello = await next();
   assert.equal(hello.event, "hello");

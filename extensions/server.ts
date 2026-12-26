@@ -46,6 +46,17 @@ interface ServerResponse extends NodeJS.EventEmitter {
   destroy(): void;
 }
 
+/** Apply to all browser responses, including authentication failures and errors. */
+export function setSecurityHeaders(res: Pick<ServerResponse, "setHeader">): void {
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("referrer-policy", "no-referrer");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "DENY");
+  res.setHeader("cross-origin-resource-policy", "same-origin");
+}
+
+export const SSE_HEADERS = { "content-type": "text/event-stream", "cache-control": "no-store, no-transform" };
+
 /** Live handle to the current session. Re-bound on session replacement. */
 export interface Bridge {
   pi: ExtensionAPI;
@@ -664,15 +675,11 @@ export class RemoteServer {
   // ------------------------------------------------------------------- HTTP
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    setSecurityHeaders(res);
     const url = new URL(req.url ?? "/", "http://localhost");
 
     if (url.pathname === "/" && (req.method === "GET" || req.method === "HEAD")) {
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        // The URL carries the token (?t= for SSE) — never send it as a Referer.
-        "referrer-policy": "no-referrer",
-      });
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(req.method === "HEAD" ? "" : loadHtml());
       return;
     }
@@ -719,18 +726,13 @@ export class RemoteServer {
         if (view !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
         const cursor = url.searchParams.get("cursor");
         if (!cursor || !this.historyCursors.has(cursor)) return this.json(res, 400, { error: "invalid history cursor" });
-        res.setHeader("cache-control", "no-store");
         this.json(res, 200, { viewId: this.viewId, ...this.history(bridge.ctx.sessionManager, HISTORY_PAGE_SIZE, cursor) });
         return;
       }
       case "/api/stream": {
         if (req.method !== "GET" && req.method !== "HEAD") return this.notAllowed(res);
         if (this.clients.size >= MAX_CLIENTS) return this.json(res, 429, { error: "too many clients" });
-        if (req.method === "HEAD") {
-          res.writeHead(200, { "cache-control": "no-store" });
-          res.end();
-          return;
-        }
+        if (req.method === "HEAD") return res.end();
         this.addClient(res, clientName(url.searchParams.get("name")));
         return;
       }
@@ -741,7 +743,6 @@ export class RemoteServer {
         const models = modelChoices(bridge.ctx).map(({ model, thinkingLevel }) => ({
           provider: model.provider, id: model.id, levels: bridge.getSupportedThinkingLevels(model), preferred: thinkingLevel,
         }));
-        res.setHeader("cache-control", "no-store");
         return this.json(res, 200, { current: currentModel(bridge.ctx), models });
       }
       case "/api/session":
@@ -975,8 +976,7 @@ export class RemoteServer {
     try {
       const hello = JSON.stringify(this.snapshot(HISTORY_PAGE_SIZE));
       res.writeHead(200, {
-        "content-type": "text/event-stream",
-        "cache-control": "no-cache, no-transform",
+        ...SSE_HEADERS,
         ...(this.hub ? {} : { connection: "keep-alive" }),
       });
       res.write(`retry: 2000\n\nevent: hello\ndata: ${hello}\n\n`);
