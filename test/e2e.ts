@@ -57,7 +57,7 @@ function fixture(port: number) {
   writeFileSync(join(npm, "package.json"), JSON.stringify({ name: "pi-extensions", private: true }));
   execFileSync("npm", ["install", join(dir, pack.filename), "--offline", "--ignore-scripts",
     "--legacy-peer-deps", "--no-audit", "--no-fund"], { cwd: npm, env });
-  writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: [`npm:pi-remote@${pack.version}`] }));
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: [`npm:${pack.name}@${pack.version}`] }));
   mkdirSync(extensions);
   mkdirSync(join(dir, ".pi"));
   writeFileSync(join(dir, ".pi/pi-remote.json"), JSON.stringify({ port, bind: "::1", token: "ignored-project-token" }));
