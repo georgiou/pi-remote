@@ -21,6 +21,7 @@ Read [docs/DESIGN.md](docs/DESIGN.md) and [docs/PLAN.md](docs/PLAN.md) before ma
 | `extensions/hub.ts` | Dashboard, private Unix links, pairing and routing |
 | `extensions/background.ts`, `extensions/hub-worker.ts` | Launcher, management, detached worker and restart handoff |
 | `extensions/transcript.ts`, `extensions/subagents.ts` | Display projection and optional read-only fleet monitor |
+| `extensions/presentation.ts`, `extensions/reports.ts` | Pi-only lexer and theme helpers; current-branch usage and changes |
 | `web/index.html` | Single-page browser UI, including the hub dashboard |
 | `scripts/build-worker.mjs` | npm `prepack` hook; compile only the worker and its imports |
 
@@ -39,5 +40,5 @@ Use Node.js 22.19+, npm and tmux. Run `npm ci` from the repository root, then `n
 - **Packaging:** After `npm ci`, run `npm pack` with scripts enabled. `prepack` rebuilds the ignored `dist/` with the pinned TypeScript compiler. Don't commit generated files or add install hooks. See [worker packaging](docs/DESIGN.md#worker-packaging).
 - **Releases:** Record user-facing changes under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md). See [Releasing](docs/RELEASING.md) for tag checks and candidate builds. Actions may stage but never approve or directly publish npm versions. Verify the public tarball before creating a GitHub Release. `PIR_TARBALL=/path/to/file.tgz make verify` tests an existing artifact instead of repacking it.
 - **Lifecycle or protocol:** Run `make check` for extracted browser JavaScript syntax and `make e2e` for the real pi TUI. `test/e2e.ts` packs the extension, installs the tarball offline under a disposable agent's `npm/node_modules/` with install scripts disabled, then tests standalone and background hub restart in a private tmux server. It defaults to a free port and the repository's pi CLI. Override with `make e2e PORT=<free-port> PI=/absolute/path/to/pi`.
-- **UI:** Run `make test-browser` for Playwright and Chromium. For layout changes, inspect desktop and mobile screenshots and check browser errors. Set `PIR_SCREENSHOTS` to a scratch directory to save screenshots. Stop and restart the serving listener after editing the cached HTML.
+- **UI:** Run `make test-browser` for Playwright and Chromium (`test/sidebar.cjs` and `test/presentation.cjs`). For layout changes, inspect desktop and mobile screenshots and check browser errors. Set `PIR_SCREENSHOTS` to a scratch directory to save screenshots. Stop and restart the serving listener after editing the cached HTML.
 - **Behavior changes:** Update the README, design and roadmap as applicable. Check `git diff --check` and keep unrelated files out of the change.

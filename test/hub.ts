@@ -49,7 +49,7 @@ function agent(name: string, hub = false) {
       },
     },
     sessionManager: {
-      getSessionId: () => name, getLeafEntry: () => ({
+      getSessionId: () => name, getBranch: () => [], getLeafEntry: () => ({
         id: "one", type: "message", message: { role: "user", content: [{ type: "image", data: "private image bytes" }] },
       }),
     },
@@ -691,9 +691,28 @@ async function run() {
     await b.start(second);
     const sessions = await list();
     assert.deepEqual(sessions.map((s: any) => s.name).sort(), ["alpha", "beta"]);
-    assert.deepEqual(Object.keys(sessions[0]).sort(), ["activity", "busy", "cwd", "id", "name"]);
+    assert.deepEqual(Object.keys(sessions[0]).sort(), ["activity", "busy", "cwd", "id", "name", "waiting"]);
     assert(sessions[0].activity > 0);
+    const status = async () => (await list()).find((s: any) => s.name === "alpha");
+    a.events.get("ui_prompt_start")!({ kind: "input", title: "secret title" });
+    const waiting = await status();
+    assert(waiting.waiting && !waiting.busy && !JSON.stringify(waiting).includes("secret"));
+    a.events.get("ui_prompt_end")!({ title: "secret title" });
+    assert.equal((await status()).waiting, false);
+    a.events.get("agent_start")!({});
+    a.events.get("message_end")!({ message: { role: "assistant", stopReason: "toolUse" } });
+    a.events.get("agent_end")!({});
+    assert.equal((await status()).outcome, undefined, "tool calls and agent_end are not settlement");
+    a.events.get("agent_settled")!({ aborted: true }, a.ctx);
+    assert.equal((await status()).outcome, "aborted");
+    a.events.get("agent_start")!({});
+    a.events.get("message_end")!({ message: { role: "assistant", stopReason: "error" } });
+    a.events.get("message_end")!({ message: { role: "assistant", stopReason: "stop" } });
+    a.events.get("agent_settled")!({ aborted: false }, a.ctx);
+    assert.equal((await status()).outcome, "done", "successful retry supersedes transient failure");
+    a.events.get("agent_start")!({});
     a.events.get("message_end")!({ message: { role: "assistant", stopReason: "error", errorMessage: "private failure" } });
+    a.events.get("agent_settled")!({ aborted: false }, a.ctx);
     const failed = (await list()).find((s: any) => s.name === "alpha");
     assert.equal(failed.outcome, "error");
     assert(!JSON.stringify(failed).includes("private failure"));
@@ -710,6 +729,7 @@ async function run() {
     for (const [method, path] of [
       ["GET", "/"], ["HEAD", "/"], ["GET", "/api/sessions"], ["GET", alpha + "/"],
       ["GET", alpha + "/api/state"], ["GET", alpha + "/api/stream"], ["HEAD", beta + "/api/stream"],
+      ["GET", alpha + "/api/changes"], ["GET", beta + "/api/stats"],
       ["POST", alpha + "/api/stop"], ["POST", beta + "/api/message"], ["GET", "/unknown"],
     ]) {
       const response = await get(path, {}, method);
@@ -727,6 +747,14 @@ async function run() {
     checkHeaders(snapshot.headers);
     const state = await snapshot.json();
     assert.equal(state.sessionId, "alpha");
+    for (const report of ["changes", "stats"]) {
+      const headers = { ...auth, "x-pi-remote-view": state.viewId };
+      const result = await get(`${alpha}/api/${report}?url=${canaryURL}`, headers);
+      assert.equal(result.status, 200);
+      assert.equal((await result.json()).viewId, state.viewId);
+      assert.equal((await get(`${beta}/api/${report}`, headers)).status, 412);
+      assert.equal((await post(`${alpha}/api/${report}`, {}, state.viewId)).status, 404);
+    }
     assert(!JSON.stringify(state).includes("private image bytes"));
     assert.equal((await post(beta + "/api/message", { text: "wrong target" }, state.viewId)).status, 412);
     assert.equal((await post(alpha + "/api/message", { text: "/web bind 0.0.0.0" }, state.viewId)).status, 400);
@@ -746,6 +774,9 @@ async function run() {
       }
     };
     await readUntil("tablet");
+    a.events.get("ui_prompt_start")!({ title: "peer-secret", kind: "select" });
+    await readUntil('"waiting":true');
+    a.events.get("ui_prompt_end")!({ title: "peer-secret" });
     b.events.get("session_info_changed")!({ name: "peer-secret" });
     a.events.get("session_info_changed")!({ name: "updated" });
     await readUntil("updated");
@@ -764,7 +795,7 @@ async function run() {
       await rogue.start((req, res) => {
         received += JSON.stringify(req.headers);
         if (req.url === "/api/summary") {
-          res.end(JSON.stringify({ id: "chosen", name: "rogue", url: canaryURL, branch: "test\nbranch", activity: -10, outcome: "bogus" }));
+          res.end(JSON.stringify({ id: "chosen", name: "rogue", url: canaryURL, branch: "test\nbranch", activity: -10, waiting: "truthy", outcome: "bogus" }));
         } else {
           res.writeHead(302, { location: canaryURL, "set-cookie": "bad=1" });
           res.end();
@@ -778,6 +809,7 @@ async function run() {
       assert(!("branch" in entry), "ignore obsolete branch metadata");
       assert.equal(entry.activity, 0);
       assert.equal(entry.outcome, undefined);
+      assert.equal(entry.waiting, false);
       assert.equal((await get(alpha + "/api/state")).status, 404);
       const response = await get(`/s/${entry.id}/api/state`, { ...basic, cookie: "secret-cookie" });
       assert.equal(response.status, 502);

@@ -8,7 +8,7 @@ const standalone = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
 const html = standalone.replace('<body>', '<body data-hub>');
 const sessions = ['Improve dashboard', 'Review authentication', 'Fix mobile navigation', 'Deploy preview', ''].map((name, i) => ({
   id: `00000000-0000-4000-8000-00000000000${i}`, name, cwd: '/work/' + ['pi-remote', 'pi-remote', 'website', 'infrastructure', 'website'][i],
-  busy: i === 2, outcome: i === 3 ? 'error' : undefined,
+  busy: i === 2, waiting: i === 4, outcome: i === 3 ? 'error' : i === 1 ? 'aborted' : i === 0 ? 'done' : undefined,
   activity: Date.now() - i * 100000,
 }));
 
@@ -57,6 +57,7 @@ async function test() {
   const browser = await chromium.launch();
   try {
     await checkTokenStorage(browser);
+    await require('./presentation.cjs')(browser);
     const page = await browser.newPage({ viewport: { width: 1220, height: 780 } });
     page.setDefaultTimeout(4000);
     const errors = [];
@@ -265,8 +266,13 @@ async function test() {
     await page.fill('#nav-search', 'mobile');
     assert.equal(await page.locator('.agent').count(), 1);
     await page.fill('#nav-search', '');
-    await page.selectOption('#nav-filter', 'attention');
+    assert.match(await page.locator(link(1)).innerText(), /Aborted/);
+    assert.match(await page.locator(link(0)).innerText(), /Finished/);
+    await page.selectOption('#nav-filter', 'waiting');
     assert.equal(await page.locator('.agent').count(), 1);
+    assert.match(await page.locator(link(4)).innerText(), /Waiting for input/);
+    await page.selectOption('#nav-filter', 'attention');
+    assert.equal(await page.locator('.agent').count(), 2);
     await page.selectOption('#nav-filter', 'all');
     await page.click('#pin-' + sessions[1].id);
     assert.match(await page.locator('#sessions summary').first().innerText(), /Pinned/);

@@ -15,6 +15,10 @@ import { pathToFileURL } from "node:url";
 import { DEFAULT_PORT, hubSettings, normalizePort, readConfigFile, readHubConfig, standaloneSettings } from "../extensions/config.ts";
 import { RemoteServer, safe, sanitizeMessage, stripImages, urlHost } from "../extensions/server.ts";
 import { checkHeaders, sseFrames } from "./http.ts";
+import { generateUnifiedPatch } from "@earendil-works/pi-coding-agent";
+import { parseColor } from "@earendil-works/pi-tui";
+import { markdown, palette } from "../extensions/presentation.ts";
+import { sessionChanges } from "../extensions/reports.ts";
 
 const BASE_PORT = 45123;
 
@@ -140,6 +144,89 @@ function waitFor(pred: () => boolean, ms: number): Promise<boolean> {
   });
 }
 
+async function checkPresentation() {
+  const { bridge } = makeBridge();
+  const content = "[link](https://example.test) ![x](private-image) [bad](javascript:alert) ~~old~~";
+  const parts = markdown(content);
+  assert.match(JSON.stringify(parts), /https:\/\/example.test.*image omitted.*bad.*del/);
+  assert.doesNotMatch(JSON.stringify(parts), /javascript|private-image|raw|href/);
+  assert.equal(markdown("x".repeat(65_537)), null);
+  assert.equal(markdown("|abc".repeat(300) + "\n" + "|---".repeat(300) + "\n|x".repeat(300)), null);
+  assert.equal(markdown("**hello** ".repeat(2000)), null);
+  assert.equal(markdown("> ".repeat(30) + "hello"), null);
+  assert.equal(palette(bridge.ctx), null);
+  const color = parseColor("#123abc");
+  bridge.ctx.ui.theme = { name: "secret", sourcePath: "secret", appearance: "light", colors: new Proxy({}, { get: () => color }) };
+  bridge.markdown = markdown;
+  bridge.theme = () => palette(bridge.ctx);
+  let scans = 0;
+  const call = (name: string, path: string, id = name) => ({ type: "toolCall", id, name, arguments: { path, content: "secret" } });
+  const message = (m: object) => ({ type: "message", message: m });
+  const result = (name: string, details: object, id = name, isError = false) => message({ role: "toolResult", toolName: name, toolCallId: id,
+    content: "secret", details: { ...details, other: "secret" }, isError });
+  const patch = generateUnifiedPatch("file.ts", "old\n", "new\nextra\n");
+  const branch: any[] = [
+    { type: "custom", data: "secret", usage: { input: 9999 } },
+    { type: "usage", usage: { input: 2, cost: { total: 0.01 }, arbitrary: "secret" }, note: "secret" },
+    { type: "branch_summary", usage: { input: 3, cost: { total: 0 } } },
+    { type: "compaction", usage: { output: 2, cost: { total: 1, totalFromProvider: true } } },
+    message({ role: "assistant", usage: { input: 20, output: 30, cacheRead: 40, cacheWrite: 10, cacheWrite1h: 5,
+      reasoning: 10, imageOutput: 4, totalTokens: 999, cost: { total: 2.5, totalFromProvider: true } },
+      content: [call("edit", "file.ts"), call("write", "a.md"), call("edit", "old.txt", "old"), call("edit", "secret", "failed")] }),
+    result("edit", { patch, diff: "redundant" }), result("write", { patch: "secret" }),
+    result("edit", { patch: "secret", diff: "-1 hi\n+1 hello" }, "old"), result("edit", { patch: "secret" }, "failed", true),
+    result("edit", { diff: "secret" }, "orphan"), result("edit", { diff: "secret" }),
+    message({ role: "toolResult", usage: { input: 4, output: -9, cacheRead: "secret", cost: { total: Infinity } } }),
+  ];
+  bridge.ctx.sessionManager.getBranch = () => { scans++; return branch; };
+  const server = new RemoteServer(bridge, { port: BASE_PORT + 640, bind: "127.0.0.1" });
+  const { port, token } = await server.start();
+  const base = `http://127.0.0.1:${port}`;
+  const stream = sseFrames(await fetch(`${base}/api/stream?t=${token}`, { signal: AbortSignal.timeout(5000) }));
+  try {
+    const { data: hello } = await stream.next();
+    const view = hello.viewId;
+    assert.equal(hello.theme.accent, "#123abc");
+    assert.equal(hello.theme.appearance, "light");
+    assert.doesNotMatch(JSON.stringify(hello.theme), /secret/);
+    assert.deepEqual(hello.entries[1].message.markdown, [["p", ["hi there[image omitted]"]]]);
+    assert.deepEqual(hello.entries[3].markdown, [["p", ["custom note[image omitted]"]]]);
+    for (const path of ["/api/changes", "/api/stats"]) {
+      assert.equal((await req(base, path, { view })).status, 401);
+      assert.equal((await req(base, path, { token })).status, 412);
+      assert.equal((await req(base, path, { token, view: "other" })).status, 412);
+      assert.equal((await req(base, path, { token, view, method: "POST" })).status, 405);
+    }
+    assert.equal(scans, 0, "hello and rejected requests never scan for reports");
+    const stats = await req(base, "/api/stats", { token, view });
+    assert.deepEqual(stats.body, { viewId: view, records: 5, input: 29, output: 32, cacheRead: 40, cacheWrite: 10,
+      cacheWrite1h: 5, reasoning: 10, imageOutput: 4, total: 111, reported: 3.5, estimated: 0.01, missingCost: 1 });
+    const changes = await req(base, "/api/changes", { token, view });
+    assert.deepEqual(changes.body, { viewId: view, total: 3, changes: [
+      { path: "old.txt", tool: "edit", diff: "-1 hi\n+1 hello", added: 1, removed: 1 },
+      { path: "a.md", tool: "write" }, { path: "file.ts", tool: "edit", patch, added: 2, removed: 1 },
+    ] });
+    assert.equal(scans, 2);
+    for (const invalid of [patch.replace("file.ts", "other.ts"), patch.replace("+extra\n", ""), patch + "private\n"]) {
+      const fallback = sessionChanges([branch[4], result("edit", { patch: invalid, diff: "+visible" }) as any]);
+      assert.deepEqual(fallback.changes, [{ tool: "edit", path: "file.ts", diff: "+visible", added: 1, removed: 0 }]);
+    }
+    const big = "x".repeat(140_000);
+    const capped = sessionChanges(Array(102).fill([branch[4], result("edit", { patch: big, diff: big })]).flat());
+    assert.equal(capped.total, 102);
+    assert.equal(capped.changes.length, 100);
+    assert(capped.changes.every(c => c.truncated && !c.patch && c.added == null));
+    assert.equal(capped.changes.reduce((n, c) => n + (c.diff?.length ?? 0), 0), 524_288);
+    bridge.ctx.ui.theme.appearance = "dark";
+    assert.deepEqual((await stream.next()).data, { type: "theme", theme: { ...hello.theme, appearance: "dark" } });
+    server.forward({ type: "waiting", waiting: true });
+    server.refresh("tree");
+    assert.equal(server.snapshot().waiting, false);
+    assert.equal((await req(base, "/api/stats", { token, view })).status, 412);
+    console.log("ok — bounded Markdown, theme updates, scoped usage and observed changes");
+  } finally { await stream.cancel(); await server.stop(); }
+}
+
 async function checkExtensions() {
   const { bridge } = makeBridge();
   const bus = new EventEmitter();
@@ -231,6 +318,7 @@ async function checkExtensions() {
 
 async function checkHistoryAndPreviews() {
   const { bridge } = makeBridge();
+  bridge.markdown = markdown;
   const rows = new Map<string, any>();
   function append(i: number, data: object = { type: "message", message: { role: "user", content: `line ${i}` } }) {
     rows.set(`m${i}`, { ...data, id: `m${i}`, parentId: i ? `m${i - 1}` : null });
@@ -285,6 +373,7 @@ async function checkHistoryAndPreviews() {
     assert.equal(previous.body.entries[0].id, "m9798");
     assert.equal(previous.body.entries.at(-1).id, "m9898", "appends do not move the cursor");
     assert.ok(previous.body.entries.at(-1).content[0].placeholder);
+    assert.deepEqual(previous.body.entries.at(-1).markdown, [["p", ["[image omitted]"]]]);
     assert.ok(!JSON.stringify(previous.body).includes("secret"));
     assert.ok(reads <= 205, "paging doesn't revisit the live tail");
     assert.deepEqual(server.snapshot(100).usage, reading, "paged reconnect reuses settled usage");
@@ -634,6 +723,7 @@ async function main() {
   assert.ok(bad.error);
   assert.deepEqual(bad.value, {});
 
+  await checkPresentation();
   await checkExtensions();
   await checkHistoryAndPreviews();
   await checkModels();

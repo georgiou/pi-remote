@@ -8,8 +8,17 @@
 :root {
   --bg: #0e1116; --panel: #151a22; --border: #232b37;
   --text: #d7dde6; --dim: #7d8896; --accent: #6aa6ff;
-  --ok: #7ee0a3; --err: #ff7b72; --tool: #c9a6ff;
+  --ok: #7ee0a3; --err: #ff7b72; --tool: #c9a6ff; --warn: #ffd283;
+  --selected: #18283f; --code: #0a0d12; --secondary: #97a5b6; --contrast: #0b1020;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+:root.light {
+  --bg: #fff; --panel: #f4f6fa; --border: #d5dce6;
+  --text: #202733; --dim: #566579; --accent: #205ec4;
+  --ok: #177145; --err: #b52329; --tool: #7742ab; --warn: #915d00;
+  --selected: #e4efff; --code: #edf1f6; --secondary: #506076; --contrast: #fff;
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -28,7 +37,7 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 #nav-close, #nav-toggle { font-size: 18px; width: 38px; height: 38px; padding: 0; }
 .dashboard #nav-close { display: none; }
 .dashboard #nav-title a { font-size: 22px; padding-top: 12px; }
-#nav-controls input, #nav-controls select { min-width: 0; font: inherit; color-scheme: dark; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+#nav-controls input, #nav-controls select { min-width: 0; font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
 #nav-controls input { flex: 1; }
 #nav-controls select { font-size: 13px; }
 #hub-status, #empty-list { color: var(--dim); font-size: 13px; margin: 6px 0 12px; }
@@ -37,19 +46,20 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 #sessions details + details { border-top: 1px solid var(--border); margin-top: 8px; }
 .agent { border-radius: 9px; padding-right: 2px; }
 .agent:hover, .agent:focus-within { background: var(--panel); }
-.agent.selected { background: #18283f; box-shadow: inset 3px 0 var(--accent); }
+.agent.selected { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
 .agent a { flex: 1; min-width: 0; padding: 9px 0 9px 13px; text-decoration: none; color: var(--text); }
 .agent strong, .agent small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent strong { font-weight: 500; }
-.agent small { color: #97a5b6; margin-top: 2px; }
+.agent small { color: var(--secondary); margin-top: 2px; }
 .agent .draft { float: right; margin: 6px 3px 0 5px; font-size: 17px; color: var(--accent); }
 .agent .running { color: var(--tool); }
 .agent .done { color: var(--ok); }
-.agent .error { color: var(--err); }
+.agent .error, #working.error { color: var(--err); }
+.agent .waiting, .agent .aborted, #working.waiting, #working.aborted { color: var(--warn); }
 .agent button { color: var(--dim); background: transparent; border: 0; padding: 0; width: 36px; height: 40px; font-size: 19px; }
-.agent button[aria-pressed=true], .agent button:hover { color: #ffd283; }
+.agent button[aria-pressed=true], .agent button:hover { color: var(--warn); }
 #nav-toggle { position: relative; }
-#nav-toggle.alert::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: #ffd283; }
+#nav-toggle.alert::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 #nav-shade { display: none; }
 @media (max-width: 900px) {
   body[data-hub]:not(.dashboard) #dashboard { position: fixed; inset: 0 auto 0 0; width: min(340px, 90vw); z-index: 32; }
@@ -73,7 +83,8 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 #more-actions { position: absolute; top: calc(100% + 5px); right: 0; z-index: 9; padding: 5px; width: 200px; max-height: calc(100dvh - 64px); overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 32px #0006; }
 #more-actions button, #more-actions label { width: 100%; text-align: left; background: transparent; border: none; min-height: 42px; font-size: 14px; }
 #more-actions label { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-radius: 8px; cursor: pointer; }
-#more-actions input { margin: 0; width: 16px; height: 16px; color-scheme: dark; accent-color: var(--accent); cursor: pointer; }
+#more-actions input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+#theme { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px; font: inherit; }
 #more-actions button:hover:not(:disabled), #more-actions label:hover { background: var(--bg); }
 #more-actions #btn-stop { color: var(--err); border-top: 1px solid var(--border); border-radius: 0; }
 #btn-model { display: flex; align-items: center; gap: 8px; max-width: 100%; flex: none; padding: 7px 10px; font: 12px/1.5 var(--mono); color: var(--accent); }
@@ -82,7 +93,7 @@ body[data-hub] { flex-direction: row; height: 100dvh; }
 #model-name, #meta, #cwd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #thinking-level, #cwd { color: var(--dim); font-size: 12px; }
 #thinking-level:empty { display: none; }
-dialog { color-scheme: dark; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(460px, 94vw); padding: 20px; }
+dialog { color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(460px, 94vw); padding: 20px; }
 dialog::backdrop { background: rgba(6, 9, 14, .76); }
 dialog h2 { font-size: 17px; margin: 0; }
 dialog .hint { font-size: 13px; color: var(--dim); }
@@ -95,14 +106,33 @@ dialog select:disabled { color: var(--dim); }
 #switch-options { max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; margin-top: 6px; }
 #switch-options button { display: block; width: 100%; text-align: left; background: transparent; border-color: transparent; }
 #switch-options button:hover { background: var(--bg); }
-#switch-options button[aria-selected=true] { background: #18283f; border-color: var(--accent); }
+#switch-options button[aria-selected=true] { background: var(--selected); border-color: var(--accent); }
 #switch-options strong, #switch-options small { display: block; overflow: hidden; text-overflow: ellipsis; }
-#switch-options small { margin-top: 2px; color: #97a5b6; font-size: 12px; }
+#switch-options small { margin-top: 2px; color: var(--secondary); font-size: 12px; }
 #switcher .hint { margin: 8px 4px 0; }
 #model-id { overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
 dialog .hint:not(:empty) { margin-top: 6px; }
 dialog .error { color: var(--err); }
 dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; gap: 8px; }
+#report[open] { display: flex; flex-direction: column; max-height: 90dvh; padding: 14px; }
+#report.changes { width: min(860px, 96vw); }
+#report header { display: flex; align-items: center; gap: 6px; }
+#report h2 { flex: 1; }
+#report-body { overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; margin-top: 10px; }
+#report-body > p:first-child { margin: 0 0 12px; }
+#report dl { display: grid; grid-template-columns: 1fr auto; margin: 12px 0; gap: 6px 10px; }
+#report dd { margin: 0; font-family: var(--mono); text-align: right; }
+#report :is(dt, dd).total { padding-top: 6px; border-top: 1px solid var(--border); font-weight: 600; }
+#report details { margin-top: 8px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
+#report summary { padding: 10px; cursor: pointer; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+#report summary small { margin-left: 10px; white-space: nowrap; }
+#report .change { padding: 8px 10px; position: relative; border-top: 1px solid var(--border); color: var(--dim); }
+#report .copy { top: 5px; right: 6px; }
+#report .copied { margin-left: 10px; color: var(--ok); }
+#report pre { color: var(--text); overflow-x: auto; font: 12px/1.6 var(--mono); margin: 6px 0; }
+#report .added { color: var(--ok); }
+#report .removed { color: var(--err); }
+#report .hunk { color: var(--accent); }
 #fork-preview { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px; margin-top: 12px; padding: 10px; max-height: 25vh; overflow: auto; }
 .fork { flex: none; padding: 0; width: 40px; height: 40px; border: 0; background: transparent; color: var(--dim); font-size: 12px; }
 .fork:hover, .fork:focus-visible { color: var(--accent); }
@@ -112,6 +142,8 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 #transcript.locked .fork { visibility: hidden; }
 #status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
 #status-dot.busy { background: var(--ok); animation: pulse 1.2s infinite; }
+#status-dot.waiting, #status-dot.aborted { background: var(--warn); }
+#status-dot.error { background: var(--err); }
 #connection, #clients, #working { color: var(--dim); font-size: 12px; white-space: nowrap; }
 #working { color: var(--ok); }
 #clients { position: relative; }
@@ -126,15 +158,25 @@ dialog .actions { margin-top: 20px; display: flex; justify-content: flex-end; ga
 #btn-latest.unread { background: var(--accent); color: var(--bg); font-size: 14px; }
 .msg, details.tool { max-width: 900px; width: 100%; margin: 0 auto; }
 .msg.user { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-block: 14px 8px; }
-.msg.user .body { max-width: 85%; background: var(--panel); border: 1px solid var(--border); border-radius: 18px 18px 4px 18px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.user .body { max-width: 85%; color: var(--user, var(--text)); background: var(--bubble, var(--panel)); border: 1px solid var(--border); border-radius: 18px 18px 4px 18px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.assistant { overflow-wrap: anywhere; }
 .msg.custom { margin-block: 6px; padding: 2px 12px; border-left: 2px solid var(--tool); font-size: 13px; overflow-wrap: anywhere; }
 .msg.custom .label { color: var(--tool); font: 12px/1.5 var(--mono); }
 /* Tool-only messages have their own rows; don't leave an empty turn above them. */
 .msg.assistant:has(.thinking[hidden] + .text:empty:not(.streaming-cursor)) { display: none; }
 .msg .body p { margin: 4px 0; }
-.msg .body h1, .msg .body h2, .msg .body h3, .msg .body h4 { margin: 8px 0 4px; font-size: 1em; }
-.msg .body ul { margin: 4px 0; padding-left: 20px; }
+.msg .body :is(h1,h2,h3,h4,h5,h6) { margin: 8px 0 4px; font-size: 1em; }
+.msg .body :is(ul,ol) { margin: 4px 0; padding-left: 24px; }
+.msg .body li:has(> input:first-child) { list-style: none; }
+.msg .body input { margin: 0 6px 0 -20px; }
+.msg .body a { color: var(--link, var(--accent)); }
+.msg .body blockquote { margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--border); color: var(--secondary); }
+.msg .body hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+.msg .body .plain { white-space: pre-wrap; }
+.table-scroll { overflow-x: auto; margin: 8px 0; }
+.table-scroll table { border-collapse: collapse; text-align: left; font-size: .95em; }
+.table-scroll :is(th,td) { padding: 5px 10px; border: 1px solid var(--border); overflow-wrap: normal; }
+.table-scroll th { background: var(--panel); }
 /* The transcript gap already separates rows. Only add paragraph spacing inside a message. */
 .msg.assistant .text > p:first-child { margin-top: 0; }
 .msg.assistant .text > p:last-child, .msg.assistant .text > p:has(+ .copy) { margin-bottom: 0; }
@@ -171,9 +213,10 @@ details.tool .result .head { color: var(--text); }
 #cmd-list .item .ds { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cmd-list .item.sel { background: var(--bg); }
 .assistant .text { position: relative; padding-right: 29px; }
-pre.code { position: relative; background: #0a0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px 34px 8px 10px; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; }
+pre.code { position: relative; background: var(--code); border: 1px solid var(--border); border-radius: 6px; padding: 8px 34px 8px 10px; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; }
 pre.code > code { display: block; overflow-x: auto; }
-button.copy { position: absolute; top: -2px; right: 0; width: 26px; height: 25px; padding: 0; color: #97a5b6; background: transparent; border: none; }
+pre.code[data-lang]::before { content: attr(data-lang); display: block; font: 11px/1.6 var(--mono); color: var(--secondary); margin-bottom: 4px; }
+button.copy { position: absolute; top: -2px; right: 0; width: 26px; height: 25px; padding: 0; color: var(--secondary); background: transparent; border: none; }
 pre.code > .copy { top: 4px; right: 3px; }
 .copy::before, .copy::after { content: ""; position: absolute; left: 6px; top: 5px; width: 9px; height: 10px; border: 1.5px solid; border-radius: 2px; }
 .copy::after { left: 10px; top: 9px; background: var(--bg); }
@@ -181,11 +224,13 @@ pre.code > .copy { top: 4px; right: 3px; }
 @media (hover: hover) and (pointer: fine) {
   :is(.text, pre.code):not(:hover):not(:focus-within) > .copy { opacity: 0; }
 }
-code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-family: var(--mono); font-size: .92em; }
+code.inline { background: var(--code); border-radius: 4px; padding: 1px 4px; font-family: var(--mono); font-size: .92em; }
 .streaming-cursor::after { content: "▍"; animation: pulse 1s infinite; color: var(--accent); }
 #composer { position: relative; flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px 14px; }
 #composer .row { max-width: 900px; margin: 0 auto; display: flex; align-items: flex-end; background: var(--bg); border: 1px solid var(--border); border-radius: 24px; padding: 5px; }
-#context-usage { max-width: 900px; margin: 5px auto 0; text-align: right; font: 12px/1.4 var(--mono); color: var(--dim); }
+#context-usage { width: 100%; max-width: 900px; margin: 5px auto 0; padding: 0; border: 0; background: transparent; text-align: right; white-space: normal; font: 12px/1.4 var(--mono); color: var(--dim); }
+#context-usage:not([hidden]) { display: block; }
+#context-usage:hover { color: var(--accent); }
 #composer .row:focus-within { border-color: var(--accent); }
 #fleet { max-width: 900px; margin: -4px auto 6px; font-size: 13px; }
 #fleet summary { cursor: pointer; color: var(--tool); padding: 5px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -193,7 +238,7 @@ code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-fa
 #fleet[open] #fleet-names { display: none; }
 #fleet-rows { max-height: min(25dvh, 240px); overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 #fleet-rows > div { border-top: 1px solid var(--border); padding: 5px 0; }
-#fleet-rows small { display: block; font-size: 12px; color: #97a5b6; }
+#fleet-rows small { display: block; font-size: 12px; color: var(--secondary); }
 #btn-send { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
 #btn-send svg { width: 22px; height: 22px; }
 #btn-send:not(.abort) rect, #btn-send.abort path { display: none; }
@@ -204,7 +249,7 @@ code.inline { background: #0a0d12; border-radius: 4px; padding: 1px 4px; font-fa
 button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .4; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #0b1020; font-weight: 600; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--contrast); font-weight: 600; }
 button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
 @media (max-width: 700px) {
   #header { flex-wrap: wrap; gap: 4px 8px; padding: 7px 10px; }
@@ -215,7 +260,10 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
 }
 @media (max-width: 360px) {
   #header { column-gap: 5px; padding-inline: 8px; }
-  #connection { font-size: 11px; }
+  #connection, #working { font-size: 11px; }
+  #header:has(#working:not([hidden])) .title { display: none; }
+  #report header button { padding-inline: 7px; }
+  #report h2 { font-size: 15px; }
 }
 #toast { position: absolute; bottom: calc(100% + 8px); left: 50%; width: max-content; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
 #toast.show { opacity: 1; }
@@ -236,7 +284,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
     <div id="nav-controls">
       <input type="search" id="nav-search" aria-label="Search sessions and folders" placeholder="Search…" title="Switch sessions with Ctrl/⌘+K" autocomplete="off">
       <select id="nav-filter" aria-label="Filter sessions">
-        <option value="all">All</option><option value="busy">Running</option><option value="idle">Idle</option>
+        <option value="all">All</option><option value="busy">Running</option><option value="waiting">Waiting</option><option value="idle">Idle</option>
         <option value="attention">Attention</option><option value="pinned">Pinned</option><option value="recent">Recent</option>
       </select>
     </div>
@@ -272,6 +320,12 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
       <button id="btn-abort" hidden title="Stop generation (Esc)">Stop generation</button>
       <button id="btn-new" aria-haspopup="dialog" disabled>New session</button>
       <button id="btn-fork" aria-haspopup="dialog" disabled>Fork session</button>
+      <button id="btn-changes" aria-haspopup="dialog" disabled>Changes</button>
+      <button id="btn-stats" aria-haspopup="dialog" disabled>Usage &amp; cost</button>
+      <label>Theme<select id="theme" autocomplete="off">
+        <option value="dark">Dark</option><option value="light">Light</option>
+        <option value="system">System</option><option value="pi">Match pi</option>
+      </select></label>
       <label>Hide thinking<input id="hide-thinking" type="checkbox" autocomplete="off"></label>
       <label title="Hide tool calls, previews and results">Hide tools<input id="hide-tools" type="checkbox" autocomplete="off"></label>
       <button id="btn-stop" class="danger" disabled>Stop server</button>
@@ -294,13 +348,21 @@ button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err)
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>
     </button>
   </div>
-  <div id="context-usage" hidden></div>
+  <button id="context-usage" title="Usage and cost" aria-haspopup="dialog" hidden></button>
 </div>
 </main>
 <dialog id="switcher" aria-label="Switch session" aria-keyshortcuts="Control+k Meta+k" closedby="any">
   <input id="switch-search" role="combobox" aria-label="Switch session" aria-controls="switch-options" aria-expanded="true" aria-autocomplete="list" placeholder="Switch session by name, folder or ID…" autocomplete="off" autofocus>
   <div id="switch-options" role="listbox" aria-label="Sessions"></div>
   <div id="switch-hint" class="hint" role="status"></div>
+</dialog>
+<dialog id="report" aria-labelledby="report-title" closedby="any">
+  <header>
+    <h2 id="report-title"></h2>
+    <button id="report-refresh">Refresh</button>
+    <form method="dialog"><button autofocus>Close</button></form>
+  </header>
+  <div id="report-body"></div>
 </dialog>
 <dialog id="copy-dialog" aria-labelledby="copy-title">
   <h2 id="copy-title">Select and copy manually</h2>
@@ -397,7 +459,8 @@ let es = null, reconnectTimer = null, retryWindow = INITIAL_RETRY_MS;
 let streamEl = null, streamThinkEl = null, streamThinkBox = null, streamTextBuf = "", streamThinkBuf = "", streamDirty = false;
 const livePage = { root: transcript, tools: new Map() }; // pending tools by call ID
 const btnOlder = $("btn-older"), btnLatest = $("btn-latest");
-const copyDialog = $("copy-dialog"), switcher = $("switcher");
+const copyDialog = $("copy-dialog"), switcher = $("switcher"), report = $("report");
+let reportRequest = null;
 let olderCursor = null, historyRequest = null;
 
 // ------------------------------------------------------------------ helpers
@@ -421,11 +484,56 @@ function toast(msg, ms = 3500) {
   toastTimer = setTimeout(() => t.classList.remove("show"), ms);
 }
 const more = $("more");
+const themeSelect = $("theme"), systemLight = matchMedia("(prefers-color-scheme: light)");
+try {
+  const saved = localStorage.getItem("pir-theme");
+  if (["dark", "light", "system", "pi"].includes(saved)) themeSelect.value = saved;
+} catch { /* storage disabled */ }
+function applyTheme() {
+  const root = document.documentElement, choice = themeSelect.value;
+  const colors = choice === "pi" ? metaState.theme : null;
+  const light = choice === "light" || (choice === "system" || choice === "pi") &&
+    (colors ? colors.appearance === "light" : systemLight.matches);
+  root.classList.toggle("light", light);
+  // A paired agent is not a trusted source of CSS. Don't accept variable
+  // names, URLs, declarations or other expressions from a session.
+  for (const key of ["text", "dim", "accent", "ok", "err", "tool", "warn", "link", "selected", "bubble", "user"]) {
+    const value = colors?.[key];
+    root.style.setProperty("--" + key, typeof value === "string" && /^#[\da-f]{6}$/i.test(value) ? value : "");
+  }
+}
+themeSelect.addEventListener("change", () => {
+  applyTheme();
+  try { localStorage.setItem("pir-theme", themeSelect.value); } catch { /* storage disabled */ }
+});
+systemLight.addEventListener("change", applyTheme);
+applyTheme();
+
+function agentState(s) {
+  if (s.waiting) return "Waiting for input";
+  if (s.busy) return "Running";
+  return s.outcome === "error" ? "Error" : s.outcome === "aborted" ? "Aborted" : s.outcome === "done" ? "Finished" : "Idle";
+}
+function stateClass(s) {
+  if (s.waiting || s.busy) return s.waiting ? "waiting" : "running";
+  return ["error", "aborted", "done"].includes(s.outcome) ? s.outcome : "idle";
+}
 let aborting = false;
 function updateControls() {
   const ready = connected && !stopped && !stopping;
-  $("status-dot").classList.toggle("busy", ready && busy);
-  $("working").hidden = !(ready && busy && $("hide-thinking").checked && $("hide-tools").checked);
+  const dot = $("status-dot"), working = $("working");
+  const state = { waiting: metaState.waiting, outcome: metaState.outcome, busy };
+  const kind = ready ? stateClass(state) : "idle";
+  dot.className = kind === "running" ? "busy" : kind;
+  dot.title = ready ? agentState(state) : "Disconnected";
+  working.hidden = !(ready && (state.waiting || (!busy && (kind === "error" || kind === "aborted")) ||
+    (busy && $("hide-thinking").checked && $("hide-tools").checked)));
+  working.className = kind;
+  working.title = state.waiting ? "Respond in the pi terminal" : "";
+  const label = kind === "running" ? "Working…" : dot.title;
+  if (working.textContent !== label) working.textContent = label;
+  inputEl.placeholder = state.waiting ? "Respond in the pi terminal…" : busy ? "Steer the agent…" : "Send a message or /command…";
+  $("btn-changes").disabled = $("btn-stats").disabled = $("context-usage").disabled = !ready;
   sidebar?.updateDraft();
   inputEl.disabled = !ready;
   const draft = !!inputEl.value.trim();
@@ -456,13 +564,13 @@ function setBusy(b) {
     closePicker();
     toast("Pi started working. Change the model when idle.");
   }
-  inputEl.placeholder = busy ? "Steer the agent…" : "Send a message or /command…";
   updateControls();
 }
 function setConnection(status) {
   connected = status === "connected";
   if (!connected) {
     if (copyDialog.open) copyDialog.close();
+    closeReport();
     closeSessionDialog();
     closePicker();
     cancelHistory();
@@ -709,7 +817,7 @@ $("btn-fork").addEventListener("click", () => openSessionDialog("fork"));
 $("more-actions").addEventListener("click", e => { if (e.target.closest("button")) more.open = false; });
 document.addEventListener("click", e => { if (!more.contains(e.target)) more.open = false; });
 document.addEventListener("keydown", e => {
-  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open || copyDialog.open || switcher.open) return;
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat || sessionDialog.open || modelDialog.open || copyDialog.open || switcher.open || report.open) return;
   if (sidebar?.dismiss()) return;
   if (more.open) {
     more.open = false;
@@ -855,7 +963,172 @@ modelDialog.addEventListener("cancel", (event) => {
   if (!picker?.saving) closePicker();
 });
 
+// ----------------------------------------------------- on-demand branch reports
+
+function appendText(parent, tag, text, cls = "") {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  parent.appendChild(node);
+  return node;
+}
+function renderStats(body, data) {
+  if (!data.records) return appendText(body, "p", "No usage recorded on this branch yet.", "hint");
+  appendText(body, "p", "Recorded on this branch, including compacted history. This is not current context usage.", "hint");
+  const list = document.createElement("dl");
+  function line(name, value, cls) {
+    appendText(list, "dt", name, cls);
+    appendText(list, "dd", value.toLocaleString(), cls);
+  }
+  line("Input", data.input);
+  line("Output", data.output);
+  if (data.reasoning) line("↳ Reasoning", data.reasoning, "hint");
+  if (data.imageOutput) line("↳ Images", data.imageOutput, "hint");
+  line("Cache read", data.cacheRead);
+  line("Cache write", data.cacheWrite);
+  if (data.cacheWrite1h) line("↳ One-hour writes", data.cacheWrite1h, "hint");
+  line("Total tokens", data.total, "total");
+  const usd = n => n > 0 && n < .000001 ? "<$0.000001" : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+  if (data.reported != null) line("Provider-reported", usd(data.reported));
+  if (data.estimated != null) line("Estimated", usd(data.estimated));
+  if (data.reported != null && data.estimated != null) line("Combined cost", usd(data.reported + data.estimated), "total");
+  body.appendChild(list);
+  if (data.missingCost) appendText(body, "p", `Cost unavailable for ${data.missingCost} of ${data.records} usage records.`, "hint");
+  if (data.estimated != null) appendText(body, "p", "Estimates use pi’s recorded rates. A zero estimate can mean pricing is unavailable.", "hint");
+}
+function renderChanges(body, { changes, total }) {
+  const files = new Map();
+  for (const change of changes) {
+    if (!files.has(change.path)) files.set(change.path, []);
+    files.get(change.path).push(change);
+  }
+  if (!total) return appendText(body, "p", "No successful edits or writes recorded on this branch.", "hint");
+  const count = changes.length < total ? `Latest ${changes.length} of ${total}` : total;
+  appendText(body, "p", `${count} successful ${total === 1 ? "change" : "changes"} on this branch · ${files.size} file${files.size === 1 ? "" : "s"} shown. Newest first, not a Git diff.`, "hint");
+  for (const [path, items] of files) {
+    const details = document.createElement("details");
+    const summary = appendText(details, "summary", path);
+    const counts = items.filter(c => c.added != null);
+    if (items.length > 1) appendText(summary, "small", `${items.length} changes`, "hint");
+    if (counts.length) {
+      appendText(summary, "small", `+${counts.reduce((n, c) => n + c.added, 0)}`, "added");
+      appendText(summary, "small", `−${counts.reduce((n, c) => n + c.removed, 0)}`, "removed");
+    }
+    details.addEventListener("toggle", () => {
+      if (!details.open || details.childElementCount > 1) return;
+      for (const item of items) {
+        const text = item.patch || item.diff;
+        const row = appendText(details, "div", item.tool === "write" ? "Write · no diff recorded" :
+          item.truncated ? "Edit · diff truncated" : !text ? "Edit · no diff recorded" : "Edit", "change");
+        if (!text) continue;
+        if (item.patch) {
+          const status = appendText(row, "span", "", "copied");
+          status.role = "status";
+          row.appendChild(copyButton("Copy patch", item.patch, status));
+        }
+        const pre = document.createElement("pre");
+        // Limit DOM work even for a small patch with thousands of tiny lines.
+        const lines = text.split("\n", 2001);
+        for (const [i, line] of lines.entries()) {
+          if (i === 2000) { appendText(pre, "span", "… [truncated in view]", "hint"); break; }
+          const cls = (item.patch && i < 2) || line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : "";
+          appendText(pre, "span", line + (i < lines.length - 1 ? "\n" : ""), cls);
+        }
+        row.appendChild(pre);
+      }
+    });
+    body.appendChild(details);
+  }
+}
+function closeReport() {
+  reportRequest?.abort();
+  reportRequest = null;
+  if (report.open) report.close();
+  $("report-body").textContent = "";
+}
+async function openReport(kind) {
+  if (!connected || stopped || stopping || reportRequest) return;
+  const body = $("report-body"), refresh = $("report-refresh"), view = metaState.viewId;
+  const request = reportRequest = new AbortController();
+  report.className = kind;
+  $("report-title").textContent = kind === "stats" ? "Usage & cost" : "Changes";
+  body.textContent = "Loading…";
+  refresh.disabled = true;
+  if (!report.open) report.showModal();
+  try {
+    const r = await api("/api/" + kind, { headers: { "x-pi-remote-view": view }, signal: request.signal });
+    if (request !== reportRequest) return;
+    if (r.status === 401) return showTokenOverlay("Unauthorized — enter the current token.");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (request !== reportRequest || view !== metaState.viewId) return;
+    if (data.viewId !== view) throw new Error("Session changed");
+    body.textContent = "";
+    if (kind === "stats") renderStats(body, data);
+    else renderChanges(body, data);
+  } catch (err) {
+    if (request === reportRequest) body.textContent = `Could not load report: ${err.message}`;
+  } finally {
+    if (request === reportRequest) { reportRequest = null; refresh.disabled = false; }
+  }
+}
+report.addEventListener("close", () => { if (!report.open) closeReport(); });
+$("report-refresh").addEventListener("click", () => openReport(report.className));
+$("btn-changes").addEventListener("click", () => openReport("changes"));
+for (const id of ["btn-stats", "context-usage"]) $(id).addEventListener("click", () => openReport("stats"));
+
 // ------------------------------------------------- markdown (safe, DOM-based)
+
+function safeLink(href) {
+  return typeof href === "string" && /^(?:https?:\/\/|ftp:\/\/|\/(?!\/))[^\s\\\p{Cc}]*$/iu.test(href);
+}
+function makeLink(href) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+function codeBlock(el, text, language) {
+  const pre = document.createElement("pre");
+  pre.className = "code";
+  if (typeof language === "string" && /^[\w.+#-]{1,40}$/.test(language)) pre.dataset.lang = language;
+  appendText(pre, "code", text);
+  if (text) pre.appendChild(copyButton("Copy code", text));
+  el.appendChild(pre);
+}
+
+// Only these literal element names are ever constructed from the projection.
+const markdownTags = new Set(["p", "strong", "em", "del", "blockquote", "hr", "br", "ul", "ol", "li",
+  "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tr", "th", "td"]);
+function renderParts(parent, parts, depth = 0) {
+  if (depth > 32 || !Array.isArray(parts)) throw new Error("Invalid markdown");
+  for (const part of parts) {
+    if (typeof part === "string") { parent.appendChild(document.createTextNode(part)); continue; }
+    const [tag, body, value] = part;
+    if (tag === "pre") { codeBlock(parent, body, value); continue; }
+    if (tag === "code") { appendText(parent, "code", body, "inline"); continue; }
+    if (tag === "check") {
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = value === true;
+      check.disabled = true;
+      parent.appendChild(check);
+      continue;
+    }
+    let el;
+    if (tag === "a") el = safeLink(value) ? makeLink(value) : document.createElement("span");
+    else if (markdownTags.has(tag)) el = document.createElement(tag);
+    else throw new Error("Unknown markdown element");
+    if (tag === "ol" && Number.isSafeInteger(value)) el.start = value;
+    if ((tag === "th" || tag === "td") && ["left", "right", "center"].includes(value)) el.style.textAlign = value;
+    if (body) renderParts(el, body, depth + 1);
+    if (tag === "table") appendText(parent, "div", "", "table-scroll").appendChild(el);
+    else parent.appendChild(el);
+  }
+}
+
+// Compatibility with agents predating the structured projection.
 
 function inline(el, text) {
   const re = /(`[^`]*`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\((?:https?:\/\/|ftp:\/\/|\/(?!\/))[^)\s]+\))/g;
@@ -878,11 +1151,8 @@ function inline(el, text) {
       el.appendChild(i);
     } else {
       const mm = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
-      if (mm && /^(https?:\/\/|ftp:\/\/|\/(?!\/))/.test(mm[2])) {
-        const a = document.createElement("a");
-        a.href = mm[2];
-        a.target = "_blank";
-        a.rel = "noopener";
+      if (mm && safeLink(mm[2])) {
+        const a = makeLink(mm[2]);
         a.textContent = mm[1];
         el.appendChild(a);
       } else {
@@ -895,7 +1165,7 @@ function inline(el, text) {
 }
 
 copyDialog.addEventListener("close", () => { $("copy-text").value = ""; });
-function copyButton(label, text) {
+function copyButton(label, text, status) {
   const button = document.createElement("button");
   button.className = "copy";
   button.ariaLabel = button.title = label;
@@ -914,13 +1184,21 @@ function copyButton(label, text) {
       try { if (!document.execCommand("copy")) return; } catch { return; }
       copyDialog.close();
     }
-    if (button.isConnected) toast("Copied");
+    if (!button.isConnected) return;
+    if (!status) return toast("Copied");
+    status.textContent = "Copied";
+    setTimeout(() => { status.textContent = ""; }, 2500);
   });
   return button;
 }
 
-function renderMarkdown(el, text) {
+function renderMarkdown(el, text, parts) {
   el.textContent = "";
+  if (parts !== undefined) {
+    try { if (parts !== null) return renderParts(el, parts); } catch { el.textContent = ""; }
+    if (text) appendText(el, "div", text, "plain");
+    return;
+  }
   const lines = String(text).split(/\r\n|[\r\n\u2028\u2029]/);
   let i = 0;
   while (i < lines.length) {
@@ -930,13 +1208,7 @@ function renderMarkdown(el, text) {
       i++;
       while (i < lines.length && !lines[i].startsWith("```")) { buf.push(lines[i]); i++; }
       i++; // closing fence (or EOF)
-      const pre = document.createElement("pre");
-      pre.className = "code";
-      const code = document.createElement("code");
-      code.textContent = buf.join("\n");
-      pre.appendChild(code);
-      if (code.textContent) pre.appendChild(copyButton("Copy code", code.textContent));
-      el.appendChild(pre);
+      codeBlock(el, buf.join("\n"));
       continue;
     }
     const h = line.match(/^(#{1,4})\s+(.*)$/);
@@ -961,7 +1233,6 @@ function renderMarkdown(el, text) {
     }
     if (/^\s*>\s?/.test(line)) {
       const q = document.createElement("blockquote");
-      q.style.cssText = "margin:4px 0;padding-left:10px;border-left:2px solid var(--border);color:var(--dim)";
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
         const p = document.createElement("div");
         inline(p, lines[i].replace(/^\s*>\s?/, ""));
@@ -973,7 +1244,6 @@ function renderMarkdown(el, text) {
     }
     if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
       const hr = document.createElement("hr");
-      hr.style.cssText = "border:none;border-top:1px solid var(--border);margin:8px 0";
       el.appendChild(hr);
       i++;
       continue;
@@ -1032,7 +1302,7 @@ function addCustom(entry, root) {
   const text = Array.isArray(entry.content)
     ? entry.content.map(c => c?.type === "image" ? "[image omitted]" : c?.text || "").join("")
     : textOf(entry.content);
-  renderMarkdown(body, text);
+  renderMarkdown(body, text, entry.markdown);
   block.appendChild(label);
   block.appendChild(body);
   root.appendChild(block);
@@ -1225,7 +1495,7 @@ function thinkingOf(content) {
 
 function renderFinal(el, message) {
   const text = textOf(message.content);
-  renderMarkdown(el, text);
+  renderMarkdown(el, text, message.markdown);
   if (message.stopReason === "error" || message.stopReason === "aborted" || message.errorMessage) {
     const failure = document.createElement("div");
     failure.className = "failure";
@@ -1281,6 +1551,7 @@ function addAssistantMessage(message, streaming, page = livePage) {
 
 function renderSnapshot(s, reason) {
   if (copyDialog.open) copyDialog.close();
+  closeReport();
   closePicker();
   if (!sessionAction?.pending || sessionAction.action === "rename") closeSessionDialog();
   sessionControls = !!s.commands?.some((c) => c.source === "builtin" && c.name === "name");
@@ -1306,6 +1577,7 @@ function renderSnapshot(s, reason) {
   resetStream();
   updateClients(meta);
   updateMeta(meta);
+  applyTheme();
   showUsage(meta.usage);
   setBusy(!!meta.busy);
   renderEntries(entries || [], livePage);
@@ -1456,6 +1728,14 @@ function onMsg(d) {
     d.type === "custom" || d.type === "subagents") && atBottom();
   if (d.usage !== undefined) showUsage(d.usage);
   switch (d.type) {
+    case "waiting":
+      metaState.waiting = d.waiting === true;
+      updateControls();
+      break;
+    case "theme":
+      metaState.theme = d.theme;
+      applyTheme();
+      break;
     case "usage": // Deferred reading after a paged snapshot or a completed turn.
       break;
     case "custom":
@@ -1501,8 +1781,8 @@ function onMsg(d) {
       break;
     }
     case "agent": {
-      if (d.phase === "settled") setBusy(!!d.busy);
-      else if (d.phase === "start") setBusy(true);
+      if (d.phase === "settled") { metaState.outcome = d.outcome; setBusy(!!d.busy); }
+      else if (d.phase === "start") { metaState.outcome = undefined; setBusy(true); }
       else if (d.phase === "end") livePage.tools.forEach(clearPreview);
       break;
     }
@@ -1847,7 +2127,7 @@ function createSidebar() {
   const sessionTitle = s => s.name || `Untitled · ${s.id.slice(0, 8)}`;
   const matches = (s, q) => !q || [s.name, s.cwd, s.id].some(part => part?.toLowerCase().includes(q));
   const project = s => s.cwd?.split("/").filter(Boolean).pop() || s.cwd || "No folder";
-  const needsAttention = s => !s.busy && (s.outcome === "error" || attention.has(s.id));
+  const needsAttention = s => s.waiting || !s.busy && (s.outcome === "error" || attention.has(s.id));
   function visibility(open) {
     const drawer = !!prefix && mobile.matches && open;
     nav.hidden = !!prefix && !open;
@@ -1898,9 +2178,8 @@ function createSidebar() {
     draft.ariaLabel = draft.title = "Unsent draft";
     draft.hidden = !hasDraft(s.id);
     const state = document.createElement("span");
-    const finished = attention.has(s.id);
-    state.textContent = s.busy ? "Running" : s.outcome === "error" ? "Error" : finished ? "Finished" : "Idle";
-    state.className = state.textContent === "Finished" ? "done" : state.textContent.toLowerCase();
+    state.textContent = agentState(s) + (attention.has(s.id) && !s.waiting ? " · new" : "");
+    state.className = stateClass(s);
     info.append(state);
     const minutes = Math.max(0, Math.floor((Date.now() - s.activity) / 60000));
     const age = minutes < 1 ? "now" : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
@@ -1929,12 +2208,13 @@ function createSidebar() {
     const needs = rows.filter(needsAttention).length;
     toggle.classList.toggle("alert", needs > 0);
     toggle.title = needs ? `Sessions needing attention: ${needs}` : "Sessions";
-    status.textContent = rows.length ? `${rows.length} connected · ${rows.filter(s => s.busy).length} running` + (needs ? ` · ${needs} alert${needs === 1 ? "" : "s"}` : "")
+    status.textContent = rows.length ? `${rows.length} connected · ${rows.filter(s => s.busy && !s.waiting).length} running` + (needs ? ` · ${needs} alert${needs === 1 ? "" : "s"}` : "")
       : "No agents connected. Run /web in pi. If prompted for a key, use /web hub pair (or /web pair in a dedicated hub).";
     const q = search.value.trim().toLowerCase(), mode = filter.value;
     const recent = mode === "recent";
     const visible = rows.filter(s => {
-      if (mode === "busy" && !s.busy || mode === "idle" && s.busy || mode === "attention" && !needsAttention(s) || mode === "pinned" && !pins.has(s.id)) return false;
+      if (mode === "waiting" && !s.waiting || mode === "busy" && (!s.busy || s.waiting) || mode === "idle" && (s.busy || s.waiting)) return false;
+      if (mode === "attention" && !needsAttention(s) || mode === "pinned" && !pins.has(s.id)) return false;
       return matches(s, q);
     });
     visible.sort((a, b) => (recent ? b.activity - a.activity : a.cwd.localeCompare(b.cwd)) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
@@ -1991,7 +2271,7 @@ function createSidebar() {
       for (const folder of collapsed) if (!folders.has(folder)) collapsed.delete(folder);
       for (const s of rows) {
         if (s.busy || s.id === active()) attention.delete(s.id);
-        else if (s.outcome === "done" && activity.has(s.id) && activity.get(s.id) !== s.activity) attention.add(s.id);
+        else if ((s.outcome === "done" || s.outcome === "aborted") && activity.has(s.id) && activity.get(s.id) !== s.activity) attention.add(s.id);
         activity.set(s.id, s.activity);
       }
       const signature = JSON.stringify(rows) + Math.floor(Date.now() / 60000);
@@ -2062,6 +2342,7 @@ function createSidebar() {
       savedDrafts = views.get(prefix)?.drafts || new Map();
       sessionControls = false;
       updateMeta({});
+      applyTheme();
       showUsage(null);
       replaceInput("");
       $("toast").classList.remove("show");
@@ -2111,7 +2392,7 @@ function createSidebar() {
       item.tabIndex = -1;
       name.textContent = sessionTitle(s);
       item.title = [name.textContent, s.cwd, s.id].join("\n");
-      detail.textContent = [s.id === active() && "Current", s.busy && "Running", s.cwd, s.id.slice(0, 8)].filter(Boolean).join(" · ");
+      detail.textContent = [s.id === active() && "Current", agentState(s), s.cwd, s.id.slice(0, 8)].filter(Boolean).join(" · ");
       item.append(name, detail);
       item.onclick = () => navigate("/s/" + s.id);
       return item;
@@ -2122,7 +2403,7 @@ function createSidebar() {
   }
   document.addEventListener("keydown", e => {
     if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "k") return;
-    if (modelDialog.open || sessionDialog.open || copyDialog.open) return;
+    if (modelDialog.open || sessionDialog.open || copyDialog.open || report.open) return;
     e.preventDefault();
     if (switcher.open) return query.select();
     more.open = $("clients").open = false;

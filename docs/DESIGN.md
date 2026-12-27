@@ -32,6 +32,8 @@ In hub mode only the hub listens on TCP. Each agent initiates a private connecti
 | `extensions/config.ts` | Parse settings, validate effective options and resolve precedence and sources for both startup and `/web config`. No pi runtime imports. |
 | `extensions/server.ts` | Standalone HTTP, shared security headers, authenticated operations for paired agents, history, snapshots and streams. |
 | `extensions/transcript.ts` | Project messages, tool inputs and displayed custom entries onto the browser schema. |
+| `extensions/presentation.ts` | Pi-only Markdown lexer and terminal palette adapter. Inject callbacks through the bridge; never import this module from the worker graph. |
+| `extensions/reports.ts` | Read-only current-branch change and usage projections. |
 | `extensions/subagents.ts` | Read-only integration with pi-subagents through its existing event-bus API. |
 | `extensions/hub.ts` | Dashboard HTTP server, agent links, pairing, management authentication and reconnects. |
 | `extensions/background.ts`, `extensions/hub-worker.ts` | Launch, control and replace an independent Node worker. |
@@ -69,7 +71,8 @@ For private remote access, [Tailscale Serve](../README.md#tailscale-access) can 
 - The dashboard groups by working directory. Search, filters, pins and the Ctrl/⌘+K switcher operate on summaries. Navigation closes the prior stream, cancels outstanding work and ignores stale replies. Only the selected agent has a transcript stream.
 - Drafts and scroll positions live in the tab, keyed by route and session, not just session ID. A send acknowledgement clears only the submitted draft revision. Keep up to 64 drafts per agent and 128 inactive routes; evict scroll-only state first and confirm before discarding drafts under pressure. Scroll restoration loads at most ten older pages. Only preferences and up to 128 opaque pin IDs persist locally.
 - The renderer constructs DOM nodes, never HTML from messages or tool results. Final assistant text and individual fenced blocks can be copied on request. Thinking and tool filters hide rows without removing their state or changing the wire data. Each preference falls back to the older `pir-text-only` setting. Preserve follow mode or the first surviving visible content when toggling.
-- While reading history, highlight the jump button for new visible output, not metadata or hidden activity. Show **Working…** only when connected, busy and both filters are active. Disable controls on disconnect until a fresh snapshot arrives.
+- While reading history, highlight the jump button for new visible output, not metadata or hidden activity. Show **Working…** only when connected, busy and both filters are active. Waiting for terminal input takes precedence. Disable controls on disconnect until a fresh snapshot arrives.
+- `pir-theme` stores only the choice (`dark` by default, `light`, `system` or `pi`). Match pi applies the selected session's palette to a fixed list of CSS variables. With no palette it follows the browser's system appearance. Don't save the palette or change terminal settings.
 
 ## 4. Lifecycle
 
@@ -96,7 +99,9 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
   "sessionId": "…" | null, "sessionFile": "…" | null, "sessionName": "…" | null,
   "cwd": "/abs/path", "model": "provider/modelId" | null,
   "thinkingLevel": "off|minimal|low|medium|high|xhigh|max" | null,
-  "busy": false, "usage": { "tokens": 0, "contextWindow": 0, "percent": 0 } | null,
+  "busy": false, "waiting": false, "outcome": "done|error|aborted" (optional),
+  "theme": { "appearance": "dark|light", "accent": "#aabbcc", … } | null,
+  "usage": { "tokens": 0, "contextWindow": 0, "percent": 0 } | null,
   "commands": [{ "name": "…", "description": "…" | null, "source": "extension|prompt|skill|builtin" }],
   "entries": [
     { "kind": "message", "id": "…", "timestamp": "…", "message": AgentMessage },
@@ -110,6 +115,10 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
 **Paging.** SSE snapshots walk parent links from the current leaf and return the newest 100 displayable entries in chronological order. If the page starts with tool results, include the requesting assistant when possible (hard cap 200 entries). `older` points to the next displayable entry, or is null. Accept only cursors issued for the current view; arbitrary entry IDs could expose abandoned branches. `/api/state` returns the full branch with `older: null`.
 
 **Projection.** `AgentMessage` is not a raw pi object. Retain role, timestamp and visible content. Assistants can include unredacted thinking, tool calls, provider, model, stop reason and errors. Tool results can include call ID, tool name, error flag, duration in ms and only a string `details.diff` for `edit`. Preserve selected native Bash and summary fields for history clients. Strip signatures, arbitrary details, nested tool events and unknown blocks. Replace image blocks with placeholders in messages, displayed custom entries and tool arguments. JSON tool inputs remain visible, bounded to 10,000 values and 32 levels.
+
+**Markdown.** Final assistant messages and displayed custom entries can include `markdown`, an array of text strings or `[kind, childrenOrText?, value?]` tuples. The agent uses `Marked` from `@earendil-works/pi-tui` in GFM mode on projected text only. Kinds are `p`, `h1`–`h6`, `blockquote`, `strong`, `em`, `del`, `hr`, `br`, `ol` (start), `ul`, `li`, `check` (checked), `a` (URL), `pre` (code and language), `code`, `table`, `thead`, `tbody`, `tr`, `th` and `td` (alignment). Raw HTML becomes text. No rendered HTML, image targets or raw token trees in this field. Both sides restrict links to HTTP(S), FTP and single-slash root paths without whitespace, controls or backslashes. The browser allowlists tags and scalar attributes, disables task checkboxes and uses text nodes. Keep original content for copying. Bound input and link expansion to 65,536 UTF-16 units each, preflight possible ragged table expansion, and limit projection to 4,096 tokens/cells and depth 24. Use `null` for plain text on overflow or lexer failure; an absent field uses the older browser renderer. Never lex partials or deltas.
+
+**Appearance.** Only the selected session sends a palette: `appearance` plus six-digit hex `text`, `dim`, `accent`, `ok`, `err`, `warn`, `tool`, `link`, `selected`, `bubble` and `user`. Resolve `ctx.ui.theme.colors` with pi-tui's `colorToHex` inside pi. Send null if unavailable. No ANSI strings, theme names, paths or custom CSS. Share the watched-view one-second check for changes; the browser independently validates the colors.
 
 **In-flight responses.** pi commits the assistant at `message_end`. Append its current partial as a `streaming` entry when a viewer joins mid-response. Build the snapshot and register the stream synchronously so no delta falls between them. If sharing starts mid-response, send the first partial as `message_start` instead of also sending its included delta.
 
@@ -130,7 +139,9 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
 | `tool_start` | `toolCallId`, `toolName`, `args` | Top-level tool execution started |
 | `tool_preview` | `updates: [{toolCallId, text}]` | Batched replacement tails |
 | `tool_end` | `toolCallId`, `isError` | Top-level tool execution ended |
-| `agent` | `phase` (start, end, settled), `busy?`, `usage?` | Agent lifecycle |
+| `agent` | `phase` (start, end, settled), `busy?`, `outcome?`, `usage?` | Agent lifecycle |
+| `waiting` | `waiting` boolean | `ui_prompt_start` / `ui_prompt_end` |
+| `theme` | `theme` palette or null | Terminal theme changed |
 | `turn` | `phase` (start, end), `index` | Turn lifecycle |
 | `usage` | `usage` | Deferred context reading |
 | `model` | `model`, `thinkingLevel`, `usage?` | `model_select` |
@@ -144,6 +155,7 @@ The factory registers commands and lifecycle handlers, not servers. Only `sessio
 
 - **Clients.** Names are optional untrusted labels, not identities. Normalize whitespace, control and bidi characters, cap at 32 code points and render as text. The new client sees its count in `hello`; others get `clients`. Drop a client after three consecutive backpressured event writes, removing it before ending the response.
 - **Messages.** Rebuild on `hello` and `session_changed`. Batch live deltas with `requestAnimationFrame`; replace the partial with the final message. A user message's optional `source` is `interactive`, `rpc` or `extension`. `command` and `web_status` are transient, not history. Only the terminal prints full standalone links. An explicit browser copy action appends its own URL-encoded token locally.
+- **Activity.** Track waiting independently of `busy`, including while unwatched. Pi coalesces overlapping blocking dialogs. Don't forward kind, title, options or response; the normal composer isn't a prompt reply channel. Clear state on session or branch replacement. Clear the previous outcome at run start. Track the most recent assistant stop reason/error privately, but publish `done`, `error` or `aborted` only at `agent_settled`, with its `aborted` flag taking precedence. Neither a tool result nor `agent_end` is final. This allows recovery from a transient error on retry.
 - **Tools.** Match calls to results by `toolCallId`, in request order. Use only the last 16 content blocks of a partial result and strip terminal escapes from the last 2,048 UTF-16 units of text. Batch up to eight previews every 250 ms. Never send raw partials. Clear previews on completion, branch change, detach, stop or last disconnect.
 - **Extension messages.** Only committed `custom_message` or `role: "custom"` entries with `display === true` qualify. Never expose `pi.appendEntry()` data or custom renderers. Idle messages can bypass hooks. Check the leaf once per second while watched, before a new message and before adding another viewer. Walk at most 100 new parents; use a `sync` snapshot for bulk appends and `tree` for discontinuities.
 - **Subagents.** Use the `ready`, `request` and `reply:<requestId>` channels under `subagents:rpc:v1:`. Only `ping` and untargeted `status` are requested. Require a matching session and fleet capability version 1. Subscribe to `subagent:` jobs-changed, async-started, async-complete, child-status and process-terminal events plus foreground subagent tool activity. Coalesce over 250 ms with one outstanding request, a trailing refresh and a four-second timeout. Send only the total and up to 16 sanitized rows (only `agent` required). No child transcripts, run IDs, paths, raw status, RPC errors or controls. Hide the panel on null. Unsubscribe and cancel requests when the last viewer leaves or the view changes.
@@ -162,13 +174,20 @@ Both modes set `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Con
 | `GET /api/stream?name=…` | 200 SSE | 429 full |
 | `HEAD /api/stream` | 200 access and capacity check, no registration or snapshot | 429 full |
 | `GET /api/models` | 200 `{current, models}` | 412 stale view |
+| `GET /api/stats` | 200 `{viewId, records, input, output, cacheRead, cacheWrite, reasoning, imageOutput, cacheWrite1h, total, reported, estimated, missingCost}` | 412 missing or stale view |
+| `GET /api/changes` | 200 `{viewId, total, changes}` | 412 missing or stale view |
 | `POST /api/model` | 200 `{current}` | 400 invalid choice, 409 busy, 412 stale state, 503 unavailable |
 | `POST /api/session` | 200 `{ok: true, viewId}` | 400 invalid target, 409 busy or cancelled, 412 stale view, 503 unconfirmed replacement |
 | `POST /api/message` | 202 `{ok: true, mode, command?, sessionName?}` | 400 invalid input, 409 busy, 412 stale view, 503 dispatch failed |
 | `POST /api/abort` | 200 `{ok: true}` | 409 idle, 412 stale view, 500 abort failed |
 | `POST /api/stop` | 200 `{ok: true, stopping: true}` before shutdown | Available even during handoff |
 
-Missing or incorrect credentials return 401. Unknown authenticated paths return 404 and wrong methods 405. During session replacement, data operations return 503 except stop. Limit request bodies to 1 MiB. `X-Pi-Remote-View` is a precondition, not authentication. Require it for history, model listing, model changes and session switches. The browser also supplies it for messages and aborts; direct clients may omit it there. Reject mismatches with 412. Recheck the bridge and view after reading request bodies.
+Missing or incorrect credentials return 401. Unknown authenticated paths return 404 and wrong methods 405. During session replacement, data operations return 503 except stop. Limit request bodies to 1 MiB. `X-Pi-Remote-View` is a precondition, not authentication. Require it for history, reports, model listing, model changes and session switches. The browser also supplies it for messages and aborts; direct clients may omit it there. Reject mismatches with 412. Recheck the bridge and view after reading request bodies.
+
+**Reports.** Only opening or refreshing a report calls `ctx.sessionManager.getBranch()` for that report. Include older pages and pre-compaction history on this branch, never unrelated branches. Cancel and discard stale replies on close, disconnect and snapshot replacement. No additional streams, polling, Git, project file reads or browser-supplied paths.
+
+- `stats` aggregates numeric usage on assistants, tool results, usage entries, compactions and branch summaries. `total` is input + output + cache reads + cache writes; reasoning and image output are subsets of output, one-hour writes a subset of cache writes. Sum recorded `cost.total` in USD into `reported` only for `totalFromProvider === true`, otherwise `estimated`. Each is null if absent; `missingCost` counts records without a usable total. Exclude usage notes and provider metadata. This is not context occupancy.
+- `changes` pairs top-level `edit` and `write` calls to explicitly successful results by call ID and tool name. Return the latest 100 matches newest first and the total match count. Each has `tool`, `path` (≤4,096 characters), optional `added`, `removed`, `truncated` and either `patch` or `diff` for edits. Only complete native single-file patches with matching paths and hunk lengths are copyable. Otherwise use the display diff if present. Limit diff data to 131,072 UTF-16 units per change and 524,288 overall. Exclude other details and write contents. Group by path in the browser and build diff rows only on expansion. Counts reflect operations, not net repository changes.
 
 **Messages.** Send `{text, mode?}` with `mode` one of `send` (default), `steer`, `followUp`. Use `pi.sendUserMessage` with prompt expansion and the corresponding queue mode. Registered extension commands run immediately even while busy. Unknown slash text can reach the model. `/name` queries or sets the session name; raw `/new` and `/fork` requests must use the confirmation flow. Browser `/web` commands are limited to status, URL, config and stop. Bare `/web` and `/web start` dispatch as status, never as a mode change.
 
@@ -183,7 +202,7 @@ Missing or incorrect credentials return 401. Unknown authenticated paths return 
 | Route | Result |
 |---|---|
 | `GET`, `HEAD /` | Hub's own HTML with the dashboard marker |
-| `GET /api/sessions` | `{sessions: [{id, name, cwd, busy, activity, outcome?}]}`; activity is epoch ms or 0, outcome is `done` or `error` |
+| `GET /api/sessions` | `{sessions: [{id, name, cwd, busy, waiting, activity, outcome?}]}`; activity is epoch ms or 0, outcome is `done`, `error` or `aborted` |
 | `GET`, `HEAD /s/<id>/` | Same HTML with an agent selected |
 | `/s/<id>/api/…` | Allowlisted §5.3 data operations only. Stop disconnects just that agent. |
 

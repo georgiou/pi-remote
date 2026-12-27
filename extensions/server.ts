@@ -11,6 +11,8 @@
  *   GET  /api/stream    SSE event stream (auth). First frame: `hello` with snapshot.
  *   HEAD /api/stream    Check auth and stream availability without a snapshot.
  *   GET  /api/models    selectable models and thinking levels (auth + view header)
+ *   GET  /api/stats     current branch usage totals (auth + view header)
+ *   GET  /api/changes   observed edits and writes (auth + view header)
  *   POST /api/model     change this session's model and/or level (auth + view header)
  *   POST /api/session   confirmed new session or fork (auth + view header)
  *   POST /api/message   send user input: { text, mode: "send"|"steer"|"followUp" } (auth);
@@ -25,7 +27,8 @@
 import { createServer, type IncomingMessage as HttpRequest, type Server } from "node:http";
 import type { Http2ServerRequest } from "node:http2";
 import type { HubLink } from "./hub.ts";
-import { customEntry, sanitizeMessage } from "./transcript.ts";
+import { customEntry, sanitizeMessage, type Markdown } from "./transcript.ts";
+import { sessionChanges, usageStats } from "./reports.ts";
 import { watchSubagents, type Fleet } from "./subagents.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DEFAULT_BINDS, DEFAULT_PORT, normalizePort, resolveBind, type ServerOptions } from "./config.ts";
@@ -63,6 +66,8 @@ export interface Bridge {
   ctx: ExtensionContext;
   getSupportedThinkingLevels: typeof import("@earendil-works/pi-ai/models").getSupportedThinkingLevels;
   switchSession: (entryId?: string) => Promise<{ cancelled: boolean }>;
+  markdown?: Markdown;
+  theme?: () => Record<string, string> | null;
   /**
    * The assistant message currently streaming, if any. pi commits a message
    * to the session only at `message_end`, so it is NOT in
@@ -195,7 +200,9 @@ export class RemoteServer {
   private liveUsers = new WeakMap<object, string>();
   private running = false;
   private activity = Date.now();
-  private outcome?: "done" | "error";
+  private outcome?: "done" | "error" | "aborted";
+  private waiting = false;
+  private lastTheme?: string;
   private usageCache: ContextUsage | null = null;
   private usageDirty = true;
   // A snapshot can refresh the cache without notifying existing streams.
@@ -273,6 +280,7 @@ export class RemoteServer {
     this.stopWatching();
     this.bridge?.dispose?.();
     this.bridge = undefined;
+    this.waiting = false;
     this.resetUsage();
     this.changingModel = false;
     this.liveUsers = new WeakMap();
@@ -296,12 +304,13 @@ export class RemoteServer {
     this.resetUsage();
     if (reason === "tree" || reason === "sync") this.historyCursors.clear();
     if (reason === "tree") {
+      this.waiting = false;
       this.outcome = undefined;
       this.viewId = randomUUID();
       this.liveUsers = new WeakMap();
       this.clearPreviews();
     }
-    this.activity = Date.now();
+    if (reason !== "sync") this.activity = Date.now();
     if (this.clients.size) this.forward({ type: "session_changed", reason, snapshot: this.snapshot(HISTORY_PAGE_SIZE) });
     this.startWatching();
   }
@@ -434,14 +443,14 @@ export class RemoteServer {
       this.usagePending = this.hasViewers;
     } else if (event.type === "agent" && event.phase === "start") this.usageDirty = true;
     if (event.type === "turn" && event.phase === "end") this.deferUsage();
-    // The hub only polls summaries for background agents (no SSE subscribers).
-    if (this.hub && this.running) {
-      if (event.type === "agent" || event.type === "tool_start") this.activity = Date.now();
-      if (event.type === "agent" && event.phase === "start") this.outcome = undefined;
-      if (event.type === "message_end") {
-        const msg = event.message as { role?: string; stopReason?: string; errorMessage?: string };
-        if (msg?.role === "assistant") this.outcome = msg.stopReason === "error" || msg.errorMessage ? "error" : "done";
-      }
+    // Keep prompt and settlement state for reconnects and unwatched summaries.
+    // Keep a settled run's activity stable across unrelated terminal dialogs;
+    // dashboard tabs use it to notice newly finished runs between polls.
+    if (event.type === "agent" || event.type === "tool_start" || (event.type === "waiting" && !this.outcome)) this.activity = Date.now();
+    if (event.type === "waiting") this.waiting = event.waiting === true;
+    if (event.type === "agent") {
+      if (event.phase === "start") this.outcome = undefined;
+      if (event.phase === "settled") this.outcome = event.outcome === "error" || event.outcome === "aborted" ? event.outcome : "done";
     }
     if (!this.running || this.clients.size === 0) return;
     // A third-party tool can supply non-serializable arguments. Never let
@@ -479,10 +488,18 @@ export class RemoteServer {
   private startWatching(): void {
     this.deferUsage();
     if (this.customTimer || !this.clients.size || !this.bridge) return;
-    const { ctx, pi } = this.bridge;
+    const { ctx, pi, theme } = this.bridge;
+    this.lastTheme = JSON.stringify(theme?.() ?? null);
     this.customLeaf = safe(() => ctx.sessionManager.getLeafEntry()?.id) ?? null;
     this.customTimer = setInterval(() => safe(() => {
       this.syncCustom();
+      // There is no theme-change event. Share the existing watched-view check.
+      const colors = theme?.() ?? null;
+      const key = JSON.stringify(colors);
+      if (key !== this.lastTheme) {
+        this.lastTheme = key;
+        this.forward({ type: "theme", theme: colors });
+      }
       // A tool can run for minutes between message_end and turn_end. Read
       // dirty usage after pi has committed the message, not on every delta.
       this.deferUsage();
@@ -523,7 +540,7 @@ export class RemoteServer {
       // a fresh page; don't replay a partial tail or move the draft.
       if (!entry) return this.refresh("tree");
       if (remaining-- === 0) return this.refresh("sync");
-      const custom = customEntry(entry);
+      const custom = customEntry(entry, this.bridge.markdown);
       if (custom) entries.push(custom);
       if (entry.parentId === this.customLeaf) break;
       entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;
@@ -601,7 +618,7 @@ export class RemoteServer {
     let entry = cursor ? sm.getEntry(cursor) : sm.getLeafEntry();
     while (entry) {
       const { id, timestamp, parentId } = entry;
-      const custom = customEntry(entry);
+      const custom = customEntry(entry, this.bridge?.markdown);
       if (custom || (entry.type === "message" && entry.message.role !== "custom") || entry.type === "compaction") {
         // Include the assistant that requested a batch of parallel tools. Keep
         // a hard ceiling even for damaged history containing only results.
@@ -612,7 +629,7 @@ export class RemoteServer {
         }
         if (custom) entries.push(custom);
         else if (entry.type === "message") {
-          const message = sanitizeMessage(entry.message);
+          const message = sanitizeMessage(entry.message, this.bridge?.markdown);
           if (message?.role === "toolResult") needsCall = true;
           else if (message?.role === "assistant" || message?.role === "user") needsCall = false;
           if (message) entries.push({ kind: "message", id, timestamp, message });
@@ -649,6 +666,7 @@ export class RemoteServer {
       model: model ? `${model.provider}/${model.id}` : null,
       thinkingLevel: ctx.thinkingLevel ?? null,
       busy: safe(() => !ctx.isIdle()) ?? false,
+      waiting: this.waiting, outcome: this.outcome, theme: this.bridge.theme?.() ?? null,
       // Pi's context estimator itself walks and projects the full branch.
       usage: this.contextUsage(ctx, !!older),
       older,
@@ -699,7 +717,7 @@ export class RemoteServer {
     if (this.hub && url.pathname === "/api/summary" && req.method === "GET") {
       // Listing agents must not serialize history, previews or credentials.
       return this.json(res, 200, {
-        link: this.hub.linkId, activity: this.activity, outcome: this.outcome,
+        link: this.hub.linkId, activity: this.activity, outcome: this.outcome, waiting: this.waiting,
         name: safe(() => bridge.pi.getSessionName()?.slice(0, 200)),
         cwd: bridge.ctx.cwd.slice(-512),
         busy: !bridge.ctx.isIdle(),
@@ -725,6 +743,14 @@ export class RemoteServer {
         if (req.method === "HEAD") return res.end();
         this.addClient(res, clientName(url.searchParams.get("name")));
         return;
+      }
+      case "/api/changes":
+      case "/api/stats": {
+        if (req.method !== "GET") return this.notAllowed(res);
+        if (view !== this.viewId) return this.json(res, 412, { error: "session or branch changed" });
+        const branch = bridge.ctx.sessionManager.getBranch();
+        const report = url.pathname === "/api/changes" ? sessionChanges(branch) : usageStats(branch);
+        return this.json(res, 200, { viewId: this.viewId, ...report });
       }
       case "/api/models": {
         if (req.method !== "GET") return this.notAllowed(res);

@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { HubLink, HubServer, hubPresent, localPair, offersLocalPairing, pairId, type HubAction } from "./hub.ts";
 import { launchHub, manageHub, ManagementAuthError, readHubInfo } from "./background.ts";
 import { sanitizeMessage, toolArguments } from "./transcript.ts";
+import { markdown, palette } from "./presentation.ts";
 // Pi supplies this helper to extensions, including copy-installs without node_modules.
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -145,7 +146,9 @@ export default function (pi: ExtensionAPI) {
       }
     });
   }
-  const bridge = (ctx: ExtensionContext): Bridge => ({ pi, ctx, getSupportedThinkingLevels, switchSession });
+  const bridge = (ctx: ExtensionContext): Bridge => ({
+    pi, ctx, getSupportedThinkingLevels, switchSession, markdown, theme: () => palette(ctx),
+  });
 
   type Mode = "standalone" | "hub";
   async function chooseMode(ctx: ExtensionContext, policy: AutoStart = DEFAULT_AUTO_START): Promise<Mode | undefined> {
@@ -490,6 +493,9 @@ export default function (pi: ExtensionAPI) {
 function attach(bridge: Bridge, server: RemoteServer): void {
   const { pi } = bridge;
   let source: string | undefined;
+  // A turn may end in a retry, a tool call or a queued continuation. Only
+  // publish the last assistant's outcome when the whole run settles.
+  let outcome: "done" | "error" | "aborted" = "done";
   // The session only commits at message_end. Include the current partial in
   // snapshots, but forward just deltas so streaming stays linear on the wire.
   let inflight: unknown = null;
@@ -500,14 +506,19 @@ function attach(bridge: Bridge, server: RemoteServer): void {
     pi.on("session_tree", () => {
       source = undefined;
       inflight = null;
+      outcome = "done";
       server.refresh("tree");
     }),
     pi.on("input", (e) => {
       source = e.source;
       send({ type: "input", source, streamingBehavior: e.streamingBehavior ?? null, preview: e.text.slice(0, 120) });
     }),
+    // Pi coalesces nested prompts. Never forward titles, answers or kinds.
+    pi.on("ui_prompt_start", () => send({ type: "waiting", waiting: true })),
+    pi.on("ui_prompt_end", () => send({ type: "waiting", waiting: false })),
     pi.on("agent_start", () => {
       inflight = null;
+      outcome = "done";
       send({ type: "agent", phase: "start" });
     }),
     pi.on("agent_end", () => {
@@ -515,7 +526,9 @@ function attach(bridge: Bridge, server: RemoteServer): void {
       server.clearPreviews?.();
       send({ type: "agent", phase: "end" });
     }),
-    pi.on("agent_settled", (_e, current) => send({ type: "agent", phase: "settled", busy: !current.isIdle(), usage: usage(current) })),
+    pi.on("agent_settled", (e, current) => send({
+      type: "agent", phase: "settled", busy: !current.isIdle(), outcome: e.aborted ? "aborted" : outcome, usage: usage(current),
+    })),
     pi.on("turn_start", (e) => send({ type: "turn", phase: "start", index: e.turnIndex })),
     pi.on("turn_end", (e) => send({ type: "turn", phase: "end", index: e.turnIndex })),
     pi.on("message_start", ({ message }) => {
@@ -544,13 +557,13 @@ function attach(bridge: Bridge, server: RemoteServer): void {
       }
     }),
     pi.on("message_end", ({ message }) => {
-      if (message.role === "assistant") inflight = null;
+      if (message.role === "assistant") {
+        inflight = null;
+        outcome = message.stopReason === "aborted" ? "aborted" : message.stopReason === "error" || message.errorMessage ? "error" : "done";
+      }
       if (message.role === "toolResult") server.clearPreviews?.(message.toolCallId);
-      // An unwatched session still invalidates usage and tracks the dashboard
-      // outcome. Don't project potentially large tool inputs and outputs for it.
-      const visible = server.hasViewers !== false ? sanitizeMessage(message) : message.role === "assistant"
-        ? { role: message.role, stopReason: message.stopReason, errorMessage: message.errorMessage }
-        : { role: message.role };
+      // Invalidate usage even when unwatched, without projecting the payload.
+      const visible = server.hasViewers !== false ? sanitizeMessage(message, bridge.markdown) : { role: message.role };
       if (visible) send({ type: "message_end", message: visible });
     }),
     pi.on("tool_execution_start", (e) => {

@@ -96,7 +96,7 @@ export async function localPair(path: string): Promise<string> {
 export class HubLink {
   // Bump only for changes that need a new server/link on /reload. Ordinary
   // reloads retain the live connection, browser route and in-flight requests.
-  static readonly revision = 2; // Replace links that can sleep through a hub restart.
+  static readonly revision = 3; // Replace listeners without reports, Markdown and prompt status.
   readonly revision = HubLink.revision;
 
   static resume(previous: HubLink): HubLink {
@@ -285,7 +285,7 @@ export class HubLink {
 }
 
 const routes = new Set([
-  "GET state", "GET history", "GET stream", "HEAD stream", "GET models",
+  "GET state", "GET history", "GET stream", "HEAD stream", "GET models", "GET stats", "GET changes",
   "POST model", "POST session", "POST message", "POST abort", "POST stop",
 ]);
 
@@ -316,7 +316,8 @@ function summary({ id, channel, token }: Peer, continuity = false) {
         resolve({
           id, name: label(data.name), cwd: label(data.cwd), busy: data.busy === true,
           activity: Number.isSafeInteger(data.activity) && data.activity > 0 && data.activity <= Date.now() ? data.activity : 0,
-          outcome: data.outcome === "error" || data.outcome === "done" ? data.outcome : undefined,
+          waiting: data.waiting === true,
+          outcome: data.outcome === "error" || data.outcome === "done" || data.outcome === "aborted" ? data.outcome : undefined,
         });
       } catch { resolve(null); }
     });

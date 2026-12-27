@@ -45,13 +45,17 @@ export function stripImages(content: unknown, assistant = false) {
   return blocks;
 }
 
-export function sanitizeMessage(msg: unknown) {
+/** Injected by pi only for final text. The worker never loads pi-tui. */
+export type Markdown = (content: string | unknown[]) => unknown;
+
+export function sanitizeMessage(msg: unknown, markdown?: Markdown) {
   const m = msg as SessionMessageEntry["message"];
   const role = m?.role;
   const timestamp = typeof m?.timestamp === "number" ? m.timestamp : undefined;
   if (role === "user") return { role, timestamp, content: stripImages(m.content) };
   if (role === "assistant") {
-    return { role, timestamp, content: stripImages(m.content, true), stopReason: m.stopReason,
+    const content = stripImages(m.content, true);
+    return { role, timestamp, content, markdown: markdown?.(content), stopReason: m.stopReason,
       errorMessage: m.errorMessage, provider: m.provider, model: m.model };
   }
   if (role === "toolResult") {
@@ -72,11 +76,12 @@ export function sanitizeMessage(msg: unknown) {
 }
 
 /** pi.appendEntry() is extension state, not a displayed pi.sendMessage(). */
-export function customEntry(entry: SessionEntry) {
+export function customEntry(entry: SessionEntry, markdown?: Markdown) {
   const m = entry.type === "custom_message" ? entry
     : entry.type === "message" && entry.message.role === "custom" ? entry.message : undefined;
   if (m?.display !== true) return;
   const label = typeof m.customType === "string" ? stripVTControlCharacters(m.customType.slice(0, 96)) : "";
   const customType = label.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim() || "Extension";
-  return { kind: "custom", id: entry.id, timestamp: entry.timestamp, customType, content: stripImages(m.content) };
+  const content = stripImages(m.content);
+  return { kind: "custom", id: entry.id, timestamp: entry.timestamp, customType, content, markdown: markdown?.(content) };
 }

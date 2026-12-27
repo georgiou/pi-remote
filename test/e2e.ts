@@ -46,10 +46,10 @@ function fixture(port: number) {
   assert.equal(pack.name, "@georgiou/pi-remote");
   const files: string[] = pack.files.map((file: { path: string }) => file.path);
   for (const required of ["package.json", "LICENSE", "README.md", "CHANGELOG.md", "docs/UPGRADING.md", "web/index.html",
-    "extensions/pi-remote.ts", "dist/hub-worker.js", "dist/package.json"]) {
+    "extensions/pi-remote.ts", "extensions/presentation.ts", "dist/hub-worker.js", "dist/package.json"]) {
     assert(files.includes(required), `missing from package: ${required}`);
   }
-  const excluded = ["AGENTS.md", "Makefile", "extensions/hub-worker.ts", "dist/pi-remote.js"];
+  const excluded = ["AGENTS.md", "Makefile", "extensions/hub-worker.ts", "dist/pi-remote.js", "dist/presentation.js"];
   for (const path of files) {
     assert(!excluded.includes(path) && !/^(test|scripts|\.github)\//.test(path), `unexpected package file: ${path}`);
   }
@@ -75,9 +75,12 @@ function fixture(port: number) {
         if (pi.getCommands().some(c => c.name === "web" && c.source === "extension"))
           writeFileSync(${JSON.stringify(ready)}, reason);
       });
+      pi.registerCommand("pir-prompt", { async handler(_, ctx) {
+        await ctx.ui.confirm("private-data", "private-data");
+      }});
       pi.registerCommand("pir-test", { handler() {
         pi.sendMessage({ customType: "hidden", content: "private-data", display: false });
-        pi.sendMessage({ customType: "test-report", content: "checks-passed", details: { key: "private-data" }, display: true });
+        pi.sendMessage({ customType: "test-report", content: "**checks-passed**", details: { key: "private-data" }, display: true });
       }});
     };
   `);
@@ -109,9 +112,9 @@ async function packagedHub(port: number) {
   await until("packaged worker startup", () => tmux("capture-pane", "-p").includes("connected to background hub"));
   const { key } = await manageHub(socket, admin, "status");
   assert(key && key !== admin);
-  const get = async (path: string, auth = true) => {
+  const get = async (path: string, auth = true, view?: string) => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
-      headers: auth ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(3000),
+      headers: auth ? { authorization: `Bearer ${key}`, ...(view ? { "x-pi-remote-view": view } : {}) } : {}, signal: AbortSignal.timeout(3000),
     });
     assert.equal(res.status, auth ? 200 : 401, path);
     return res;
@@ -127,6 +130,11 @@ async function packagedHub(port: number) {
     });
     const state = await (await get(`/s/${route}/api/state`)).json();
     assert(state.viewId);
+    for (const name of ["changes", "stats"]) {
+      const report = await (await get(`/s/${route}/api/${name}`, true, state.viewId)).json();
+      assert.equal(report.viewId, state.viewId);
+      assert.equal(report.total, 0);
+    }
     return { route, view: state.viewId };
   }
   const before = await dashboard();
@@ -165,6 +173,8 @@ async function run() {
   }
   const state = await request("state");
   view = state.viewId;
+  assert.match(state.theme.accent, /^#[0-9a-f]{6}$/i);
+  assert(["light", "dark"].includes(state.theme.appearance));
   console.log("ok — isolated package, project port and standalone authentication");
 
   // Keep the same stream for every action. The deadline covers pending reads too.
@@ -203,7 +213,16 @@ async function run() {
     const registered = await commands();
     assert(registered.includes("extension:pir-test") && registered.includes("extension:web"));
     assert((await request("message", { text: "/pir-test" })).command);
-    assert.equal((await receive("custom")).entries[0].content, "checks-passed");
+    const report = (await receive("custom")).entries[0];
+    assert.equal(report.content, "**checks-passed**");
+    assert.deepEqual(report.markdown, [["p", [["strong", ["checks-passed"]]]]]);
+    assert(registered.includes("extension:pir-prompt"));
+    tmux("send-keys", "/pir-prompt", "Enter");
+    assert.deepEqual(await receive("waiting"), { type: "waiting", waiting: true });
+    const waiting = await request("state");
+    assert(waiting.waiting && !JSON.stringify(waiting).includes("private-data"));
+    tmux("send-keys", "Escape");
+    assert.deepEqual(await receive("waiting"), { type: "waiting", waiting: false });
     assert((await request("message", { text: "/web status" })).command);
     assert.equal((await receive("command")).text, "/web status");
     assert.deepEqual((await receive("web_status")).urls, [{ base: `http://localhost:${port}` }]);

@@ -270,7 +270,8 @@ function makeClient(token: string, base: string, html: string, name = "") {
   for (const id of [
     "transcript", "input", "btn-send", "btn-queue", "btn-abort", "btn-stop", "btn-fork", "more", "more-actions", "hide-thinking", "hide-tools",
     "toast", "overlay", "token-input", "token-go", "meta", "status-dot", "connection", "cmd-list", "btn-restore",
-    "btn-latest", "working", "copy-dialog", "copy-text", "switcher",
+    "btn-latest", "working", "copy-dialog", "copy-text", "switcher", "theme",
+    "report", "report-body", "report-title", "report-refresh", "btn-stats", "btn-changes",
     "clients", "client-count", "client-list", "btn-older", "context-usage", "fleet", "fleet-rows", "fleet-count", "fleet-names", "fleet-toggle",
     "btn-model", "model-name", "thinking-level", "model-picker", "model-search", "model-select", "model-id",
     "thinking-select", "model-apply", "model-cancel", "model-note", "btn-rename", "btn-new", "cwd",
@@ -280,7 +281,9 @@ function makeClient(token: string, base: string, html: string, name = "") {
     byId[id] = new FakeEl();
   }
   const sandbox: any = {
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
     document: {
+      documentElement: { classList: new FakeEl().classList, style: { setProperty() {} } },
       addEventListener: (event: string, fn: Function) => { sandbox[event] = fn; },
       getElementById: (id: string) => byId[id],
       createElement: () => new FakeEl(),
@@ -769,6 +772,7 @@ async function main() {
     const st: any = await state();
     const last = st.entries[st.entries.length - 1];
     assert.equal(last.streaming, true, "in-flight B in snapshot");
+    assert.equal(last.message.markdown, undefined, "no lexing a partial on reconnect");
     assert.equal(last.message.content[0].text, "This is the");
     console.log("[repro] c2 (connected mid-B) sees in-flight B + committed A — ok");
   }
@@ -786,6 +790,19 @@ async function main() {
   await waitForText(c1.transcript, B_TEXT, 2000, "c1 final B");
   await waitForText(c2.transcript, B_TEXT, 2000, "c2 final B");
   console.log("[repro] both clients have the full transcript — ok");
+  const final = (await state()).entries.at(-1).message;
+  assert.deepEqual(final.markdown, [["p", [B_TEXT]]]);
+  for (const client of [c1, c2]) {
+    const frames: string[] = vm.runInContext("es.frames", client.sandbox);
+    assert(frames.some(frame => frame.includes('"type":"message_end"') && frame.includes(JSON.stringify(final.markdown))));
+    assert(!frames.some(frame => /"type":"message_(?:start|delta)"/.test(frame) && frame.includes('"markdown"')));
+  }
+  emit("ui_prompt_start", { title: "PRIVATE_META", kind: "input" });
+  await waitForText(() => c1.byId.working.textContent, "Waiting for input", 2000, "terminal prompt status");
+  assert.equal((await state()).waiting, true);
+  emit("ui_prompt_end", { title: "PRIVATE_META", kind: "input" });
+  await waitForText(() => c2.byId["status-dot"].title, "Running", 2000, "busy state survives prompt");
+  assert.equal((await state()).waiting, false);
 
   // If /web starts mid-run, the first observed partial includes the delta.
   // The final payload may differ from streamed text or arrive on its own.
