@@ -2,12 +2,14 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-27
+
 - Completed replies and displayed extension messages now render Markdown tables, nested lists, tasks, strikethrough and labeled code fences using pi's lexer. HTML stays inert and copy still uses the original Markdown.
 - See when pi is waiting for terminal input and distinguish aborted, failed and finished runs. Dialog contents stay in the terminal.
 - Open **⋯ → Changes** for recent successful edits and writes on the current branch, with expandable diffs and copyable patches when available.
 - Open **⋯ → Usage & cost** or click the context reading to see branch token totals, cache usage, reported charges and estimates.
 - Choose Dark, Light, System or Match pi under **⋯ → Theme**.
-- **Running hubs:** `/reload` in each agent and the managing terminal, then `/web hub restart`. The one-time agent upgrade keeps pairings but changes session URLs. Refresh the dashboard and reselect the sessions.
+- **Upgrading a background hub:** Run `/reload` in each agent and the managing terminal, then `/web hub restart` in the managing terminal. The one-time agent upgrade keeps pairings but changes session URLs. Refresh the dashboard and reselect the sessions. [Upgrade guide](https://github.com/georgiou/pi-remote/blob/v0.9.0/docs/UPGRADING.md#upgrading-a-running-hub).
 
 ## [0.8.2] - 2026-12-26
 

@@ -13,7 +13,7 @@ v0.8.0 removes the `tailscale` bind for both standalone servers and hubs. Keep p
 
 ## Upgrading a running hub
 
-**Upgrading from v0.7.0–v0.8.2 to the version with Changes and Usage & cost:** Run `/reload` in each agent and the managing terminal before `/web hub restart`. This replaces the agent-side listeners so the new dashboard can request reports and see prompt status. Each agent reconnects with its existing pairing key and a new session URL. Refresh the dashboard and select the sessions again. Subsequent compatible reloads keep the new URLs.
+**Upgrading a background hub from v0.7.0–v0.8.2 to v0.9.0:** Run `/reload` in each agent and the managing terminal before `/web hub restart`. This replaces the agent-side listeners so the new dashboard can request reports and see prompt status. Each agent reconnects with its existing pairing key and a new session URL. Refresh the dashboard and select the sessions again. Subsequent compatible reloads keep the new URLs.
 
 As of v0.8.0, `/web hub status` no longer prompts for management access. Use `/web hub login` in another trusted terminal to enter your saved management key. Until you also update the running hub (`/web hub restart` in a managing terminal), a connected non-manager may see only the socket and connection state instead of addresses and an agent count.
 
@@ -41,7 +41,7 @@ For a manual copy, stop the old listener and any background hub. Move `~/.pi/age
 
 To stay on a specific release, choose one source and include the version when installing. For example:
 
-- npm: `pi install npm:@georgiou/pi-remote@0.8.2`
-- Git: `pi install git:github.com/georgiou/pi-remote@v0.8.2`
+- npm: `pi install npm:@georgiou/pi-remote@0.9.0`
+- Git: `pi install git:github.com/georgiou/pi-remote@v0.9.0`
 
 A pinned installation won't advance to newer releases when you update packages.
